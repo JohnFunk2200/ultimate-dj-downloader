@@ -1,0 +1,5 @@
+PySide6-Essentials>=6.8
+psutil>=5.9
+certifi
+miniaudio>=1.59
+mutagen>=1.47

@@ -1,0 +1,887 @@
+"""Library page: every track in your music folders - search, filter, edit tags + cover art (written into
+the files), rename from tags, and (optional) export to rekordbox."""
+
+import time
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtCore import QAbstractTableModel, QBuffer, QByteArray, QIODevice, QModelIndex, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices, QImage, QPixmap
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QFileDialog, QHeaderView, QLabel,
+                               QListWidget, QListWidgetItem, QMenu, QMessageBox, QSlider, QSplitter, QTableView,
+                               QVBoxLayout, QWidget)
+
+from . import library as L
+from .runner import in_thread, ui_call
+from .services import fmt_dur
+from .theme import qc
+from .widgets import ElidedLabel, button, card, combo, field, hbox, label, line_edit, media_icon, set_status
+
+COLS = [("", 26), ("Title", 180), ("Artist", 130), ("Album", 120), ("Length", 54), ("Quality", 96)]
+FILTERS = ["All tracks", "Added in the last 7 days", "Missing cover art", "Missing title / artist",
+           "Low quality (lossy under 192k)", "Possible duplicates", "MP3", "AIFF / WAV", "FLAC", "M4A / AAC"]
+KEEP = "(different - leave empty to keep)"
+PATTERNS = ["{artist} - {title}", "{track} - {artist} - {title}", "{artist} - {title} ({album})", "{title}"]
+
+
+# ---------------------------------------------------------------- table model (fast with thousands of rows)
+class TrackModel(QAbstractTableModel):
+    def __init__(self):
+        super().__init__()
+        self.rows = []
+        self.sort_col, self.sort_order = -1, Qt.DescendingOrder    # -1 = newest first (date added)
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def columnCount(self, parent=QModelIndex()):
+        return len(COLS)
+
+    def headerData(self, s, orient, role=Qt.DisplayRole):
+        if orient == Qt.Horizontal and role == Qt.DisplayRole:
+            return COLS[s][0]
+        return None
+
+    def _text(self, t, c):
+        if c == 0:
+            return "■" if t.get("cover") else "□"
+        if c == 1:
+            return t.get("title") or Path(t["path"]).stem
+        if c in (2, 3):
+            return t.get(("artist", "album")[c - 2], "")
+        if c == 4:
+            return fmt_dur(t.get("length"))
+        if c == 5:
+            return L.quality_text(t)
+        return ""
+
+    def data(self, idx, role=Qt.DisplayRole):
+        if not idx.isValid():
+            return None
+        t = self.rows[idx.row()]
+        c = idx.column()
+        if role == Qt.DisplayRole:
+            return self._text(t, c)
+        if role == Qt.ForegroundRole:
+            if c == 0:
+                return qc("Accent" if t.get("cover") else "Danger")
+            if c == 1 and not t.get("title"):
+                return qc("Warn")
+            if c == 5 and L.low_quality(t):
+                return qc("Warn")
+            return qc("Text" if c in (1, 2) else "Sub")
+        if role == Qt.ToolTipRole:
+            if c == 0:
+                return "Has cover art" if t.get("cover") else "No cover art"
+            added = datetime.fromtimestamp(t.get("added", 0)).strftime("%Y-%m-%d %H:%M") if t.get("added") else ""
+            return f"{t['path']}\nadded {added}" if c in (1, 5) else None
+        if role == Qt.TextAlignmentRole and c == 0:
+            return int(Qt.AlignCenter)
+        return None
+
+    def _key(self, t):
+        c = self.sort_col
+        if c == -1:
+            return t.get("added", 0)
+        if c == 0:
+            return t.get("cover", False)
+        if c == 4:
+            return t.get("length", 0)
+        if c == 5:
+            return (t["ext"], t.get("bitrate", 0))
+        return self._text(t, c).lower()
+
+    def sort(self, col, order=Qt.AscendingOrder):
+        self.sort_col, self.sort_order = col, order
+        self.layoutAboutToBeChanged.emit()
+        self.rows.sort(key=self._key, reverse=order == Qt.DescendingOrder)
+        self.layoutChanged.emit()
+
+    def set_rows(self, rows):
+        self.beginResetModel()
+        self.rows = sorted(rows, key=self._key, reverse=self.sort_order == Qt.DescendingOrder)
+        self.endResetModel()
+
+    def row_changed(self, path):
+        for i, t in enumerate(self.rows):
+            if t["path"] == path:
+                self.dataChanged.emit(self.index(i, 0), self.index(i, len(COLS) - 1))
+
+
+# ---------------------------------------------------------------- cover art helpers
+def normalize_image(data):
+    """Any image -> JPEG, at most 1200 px (keeps files small; what DJ software expects)."""
+    img = QImage()
+    if not img.loadFromData(QByteArray(data)):
+        return None
+    if max(img.width(), img.height()) > 1200:
+        img = img.scaled(1200, 1200, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    ba = QByteArray()
+    buf = QBuffer(ba)
+    buf.open(QIODevice.WriteOnly)
+    img.convertToFormat(QImage.Format_RGB888).save(buf, "JPEG", 92)
+    return bytes(ba)
+
+
+class CoverLabel(QLabel):
+    """Shows the cover; images (or image files) can be dropped on it."""
+
+    def __init__(self, on_image):
+        super().__init__()
+        self.on_image = on_image
+        self.setFixedSize(150, 150)
+        self.setAlignment(Qt.AlignCenter)
+        self.setAcceptDrops(True)
+        self.setStyleSheet(f"border: 1px dashed {qc('Border').name()}; color: {qc('Muted').name()};")
+
+    def dragEnterEvent(self, e):
+        md = e.mimeData()
+        if md.hasImage() or md.hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        md = e.mimeData()
+        if md.hasImage():
+            img = md.imageData()
+            ba = QByteArray()
+            buf = QBuffer(ba)
+            buf.open(QIODevice.WriteOnly)
+            img.save(buf, "PNG")
+            self.on_image(bytes(ba))
+        elif md.hasUrls():
+            u = md.urls()[0]
+            if u.isLocalFile():
+                try:
+                    self.on_image(Path(u.toLocalFile()).read_bytes())
+                except OSError:
+                    pass
+            else:
+                url = u.toString()
+                in_thread(lambda _: L.fetch_bytes(url), lambda data, err: data and self.on_image(data))
+
+
+class CoverSearchDialog(QDialog):
+    """Searches Apple + Deezer for covers; .result holds the chosen image bytes."""
+
+    def __init__(self, parent, query):
+        super().__init__(parent)
+        self.setWindowTitle("Find cover art")
+        self.resize(760, 560)
+        self.result = None
+        v = QVBoxLayout(self)
+        v.setContentsMargins(18, 14, 18, 14)
+        self.q = line_edit(query, "artist + album or title")
+        go = button("Search", "primary", 100, 32)
+        v.addLayout(hbox(self.q, go))
+        self.grid = QListWidget()
+        self.grid.setViewMode(QListWidget.IconMode)
+        self.grid.setIconSize(QSize(150, 150))
+        self.grid.setGridSize(QSize(176, 196))
+        self.grid.setResizeMode(QListWidget.Adjust)
+        self.grid.setMovement(QListWidget.Static)
+        self.grid.setWordWrap(True)
+        v.addWidget(self.grid, 1)
+        self.status = ElidedLabel("", "status")
+        use, cancel = button("Use this cover", "primary", 140, 34), button("Cancel", w=90, h=34)
+        v.addLayout(hbox(self.status, "stretch", cancel, use))
+        go.clicked.connect(self.search)
+        self.q.returnPressed.connect(self.search)
+        use.clicked.connect(self.pick)
+        self.grid.itemDoubleClicked.connect(lambda *_: self.pick())
+        cancel.clicked.connect(self.reject)
+        QTimer.singleShot(0, self.search)
+
+    def search(self):
+        q = self.q.text().strip()
+        if not q:
+            return
+        self.grid.clear()
+        set_status(self.status, "Searching Apple Music and Deezer...", "muted")
+
+        def work(report):
+            res = L.search_covers(q)
+            for thumb, full, text in res:
+                try:
+                    report((L.fetch_bytes(thumb), full, text))
+                except Exception:   # noqa: BLE001
+                    pass
+            return len(res)
+
+        def add(x):
+            data, full, text = x
+            pm = QPixmap()
+            pm.loadFromData(data)
+            it = QListWidgetItem(pm, text)
+            it.setData(Qt.UserRole, full)
+            it.setToolTip(text)
+            self.grid.addItem(it)
+
+        def done(n, err):
+            set_status(self.status, f"{n} result(s) - double-click one to use it" if n else
+                       "Nothing found - try other words (just the artist and album often works best)",
+                       "muted" if n else "warn")
+        in_thread(work, done, add)
+
+    def pick(self):
+        it = self.grid.currentItem()
+        if not it:
+            return
+        set_status(self.status, "Downloading the full-size cover...", "muted")
+        url = it.data(Qt.UserRole)
+
+        def done(data, err):
+            if data:
+                self.result = data
+                self.accept()
+            else:
+                set_status(self.status, f"Could not download it: {err}", "error")
+        in_thread(lambda _: L.fetch_bytes(url), done)
+
+
+# ---------------------------------------------------------------- the page
+class LibraryPage(QWidget):
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.lib = L.Library()
+        self.all = list(self.lib.tracks.values())
+        self.last_scan = 0.0
+        self.scanning = False
+        self.dirty = True
+        self.sel = []
+        self.cover_bytes = None
+        self.edited = set()
+
+        v = QVBoxLayout(self)
+        v.setContentsMargins(24, 14, 24, 16)
+        v.setSpacing(10)
+        self.count = label("", "small")
+        v.addLayout(hbox(label("Library", "title"), 12, self.count, "stretch"))
+        self.search = line_edit("", "search title, artist, album, genre, file name...")
+        self.filter = combo(FILTERS)
+        self.filter.setFixedWidth(250)
+        b_folders, b_rescan = button("Folders...", h=30), button("Rescan", h=30)
+        v.addLayout(hbox(self.search, self.filter, b_folders, b_rescan))
+
+        split = QSplitter(Qt.Horizontal)
+        split.setChildrenCollapsible(False)
+        tc, tl = card(margins=(8, 8, 4, 8))
+        self.model = TrackModel()
+        self.table = QTableView()
+        self.table.setModel(self.model)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
+        self.table.setWordWrap(False)
+        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(25)
+        self.table.setSortingEnabled(True)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        h = self.table.horizontalHeader()
+        h.setHighlightSections(False)
+        h.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        for i, (_, w) in enumerate(COLS):
+            self.table.setColumnWidth(i, w)
+        h.setSectionResizeMode(1, QHeaderView.Stretch)
+        h.setSortIndicatorShown(False)
+        tl.addWidget(self.table)
+        self.empty = label("", "subtitle", wrap=True)
+        self.empty.setAlignment(Qt.AlignCenter)
+        tl.addWidget(self.empty)
+        split.addWidget(tc)
+
+        ec, el = card("Edit", margins=(12, 8, 12, 10), spacing=6)
+        self.cover = CoverLabel(self.set_cover)
+        self.b_img, self.b_find = button("Image...", h=28), button("Find online...", h=28)
+        self.b_paste_img, self.b_rm_img = button("Paste", h=28), button("Remove", "ghost", h=28)
+        cb = QVBoxLayout()
+        cb.setSpacing(6)
+        for b in (self.b_find, self.b_img, self.b_paste_img, self.b_rm_img):
+            cb.addWidget(b)
+        cb.addStretch(1)
+        el.addLayout(hbox(self.cover, cb, spacing=10))
+        self.fields = {}
+        for k in L.FIELDS:
+            e = line_edit()
+            e.textEdited.connect(lambda _t, k=k: self.edited.add(k))
+            self.fields[k] = e
+        from PySide6.QtWidgets import QGridLayout
+        g = QGridLayout()
+        g.setHorizontalSpacing(8)
+        g.setVerticalSpacing(6)
+        g.addWidget(field("Title", self.fields["title"]), 0, 0, 1, 3)
+        g.addWidget(field("Artist", self.fields["artist"]), 1, 0, 1, 3)
+        g.addWidget(field("Album", self.fields["album"]), 2, 0, 1, 3)
+        g.addWidget(field("Genre", self.fields["genre"]), 3, 0)
+        g.addWidget(field("Year", self.fields["year"]), 3, 1)
+        g.addWidget(field("Track", self.fields["track"]), 3, 2)
+        g.addWidget(field("Comment", self.fields["comment"]), 4, 0, 1, 3)
+        g.setColumnStretch(0, 1)
+        self.fields["year"].setFixedWidth(62)
+        self.fields["track"].setFixedWidth(50)
+        el.addLayout(g)
+        self.info = label("", "small", wrap=True)
+        el.addWidget(self.info)
+        el.addStretch(1)
+        self.b_save, self.b_revert = button("Save to file", "primary", h=34), button("Revert", h=34)
+        self.edit_status = label("", "small", wrap=True)
+        from PySide6.QtWidgets import QScrollArea, QFrame as _F
+        scroll = QScrollArea()                      # never squashed: scrolls on small screens instead
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(_F.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setWidget(ec)
+        side = QWidget()                            # Save / Revert always visible under the fields
+        sv = QVBoxLayout(side)
+        sv.setContentsMargins(0, 0, 0, 0)
+        sv.setSpacing(6)
+        sv.addWidget(scroll, 1)
+        sv.addLayout(hbox(self.edit_status, "stretch", self.b_revert, self.b_save))
+        side.setMinimumWidth(330)
+        side.setMaximumWidth(380)
+        ec = side
+        split.addWidget(ec)
+        split.setStretchFactor(0, 1)
+        v.addWidget(split, 1)
+
+        # ---- player
+        pc, plo = card(margins=(12, 8, 12, 8), spacing=0)
+        self.b_prev, self.b_play, self.b_next = button("\u23ee", w=40, h=32), button("\u25b6", "primary", w=48, h=32), \
+            button("\u23ed", w=40, h=32)
+        self.icons = {k: media_icon(k, qc("Text").name()) for k in ("prev", "next")}
+        self.icons.update({k: media_icon(k, qc("OnAccent").name()) for k in ("play", "pause")})
+        for b, k in ((self.b_prev, "prev"), (self.b_play, "play"), (self.b_next, "next")):
+            b.setText("")
+            b.setIcon(self.icons[k])
+        self.b_prev.setToolTip("Previous track")
+        self.b_next.setToolTip("Next track")
+        self.b_play.setToolTip("Play / pause  (Space)")
+        self.now = ElidedLabel("Double-click a track to play it", "small")
+        self.now.setMinimumWidth(200)
+        from PySide6.QtWidgets import QSizePolicy
+        self.now.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        self.seek = QSlider(Qt.Horizontal)
+        self.seek.setRange(0, 1000)
+        self.seek.setEnabled(False)
+        self.ptime = label("0:00 / 0:00", "small")
+        self.ptime.setMinimumWidth(92)
+        self.vol = QSlider(Qt.Horizontal)
+        self.vol.setRange(0, 100)
+        self.vol.setFixedWidth(90)
+        self.vol.setValue(int(round((self.win.prefs.get("PlayerVolume") or 0.8) * 100)))
+        self.vol.setToolTip("Player volume")
+        plo.addLayout(hbox(self.b_prev, self.b_play, self.b_next, 8, self.now, 8, self.seek, self.ptime, 8,
+                           label("vol", "small"), self.vol, spacing=6))
+        self.seek.setMinimumWidth(120)
+        v.addWidget(pc)
+        self.playing_path = None
+        self.seeking = False
+        self.ptimer = QTimer(self)
+        self.ptimer.timeout.connect(self.player_tick)
+        self.ptimer.start(100)
+
+        self.sel_label = label("", "small")
+        self.b_rename = button("Rename files from tags...", h=32)
+        self.b_show = button("Show in folder", h=32)
+        self.b_dj = button("DJ software  ▾", h=32)
+        v.addLayout(hbox(self.sel_label, "stretch", self.b_show, self.b_rename, self.b_dj))
+
+        self.search.textChanged.connect(lambda *_: self.apply_filter())
+        self.filter.currentIndexChanged.connect(lambda *_: self.apply_filter())
+        b_folders.clicked.connect(self.edit_folders)
+        b_rescan.clicked.connect(lambda: self.rescan(force=True))
+        self.table.selectionModel().selectionChanged.connect(lambda *_: self.load_selection())
+        self.table.customContextMenuRequested.connect(self.context_menu)
+        self.table.doubleClicked.connect(lambda idx: self.play_row(idx.row()))
+        sc = QShortcut(QKeySequence(Qt.Key_Space), self.table, activated=self.toggle_play)
+        sc.setContext(Qt.WidgetShortcut)
+        self.b_play.clicked.connect(self.toggle_play)
+        self.b_next.clicked.connect(lambda: self.step(1))
+        self.b_prev.clicked.connect(lambda: self.step(-1))
+        self.seek.sliderPressed.connect(lambda: setattr(self, "seeking", True))
+        self.seek.sliderReleased.connect(self.do_seek)
+        self.vol.valueChanged.connect(self.set_player_volume)
+        self.b_img.clicked.connect(self.pick_image)
+        self.b_find.clicked.connect(self.find_cover)
+        self.b_paste_img.clicked.connect(self.paste_image)
+        self.b_rm_img.clicked.connect(lambda: self.set_cover(b""))
+        self.b_save.clicked.connect(self.save)
+        self.b_revert.clicked.connect(self.load_selection)
+        self.b_rename.clicked.connect(self.rename)
+        self.b_show.clicked.connect(self.show_in_folder)
+        self.b_dj.clicked.connect(self.dj_menu)
+        self.apply_filter()
+        self.load_selection()
+
+    # ------------------------------------------------------------ player
+    @property
+    def player(self):
+        return self.win.player
+
+    def play_row(self, row):
+        if not (0 <= row < len(self.model.rows)):
+            return
+        t = self.model.rows[row]
+        self.play_path(t["path"], t)
+        self.table.selectRow(row)
+
+    def play_path(self, path, t=None):
+        p = self.player
+        p.ffmpeg = self.win.ffmpeg
+        p.set_volume(self.vol.value() / 100)
+        self.playing_path = path
+        t = t or self.lib.tracks.get(path, {"path": path})
+        name = f"{t.get('artist')} - {t.get('title')}" if t.get("artist") and t.get("title") else Path(path).stem
+        self.now.setText(f"\u25b6  {name}")
+        self.now.setToolTip(path)
+        self.b_play.setIcon(self.icons["pause"])
+        self.seek.setEnabled(True)
+        self.win.player_started()
+
+        def ready(err):
+            if err:
+                ui_call(lambda: (self.now.setText(f"Could not play: {err[:80]}"), self.stop_player()))
+        p.play(path, on_ready=ready)
+
+    def toggle_play(self):
+        p = self.player
+        if p.active:
+            p.pause(not p.paused)
+            self.b_play.setIcon(self.icons["play" if p.paused else "pause"])
+            if p.paused:
+                self.win.player_stopped()
+            else:
+                self.win.player_started()
+        else:
+            rows = sorted({i.row() for i in self.table.selectionModel().selectedRows()})
+            self.play_row(rows[0] if rows else 0)
+
+    def step(self, d):
+        rows = self.model.rows
+        if not rows:
+            return
+        idx = next((i for i, t in enumerate(rows) if t["path"] == self.playing_path), -1)
+        nxt = idx + d
+        if 0 <= nxt < len(rows):
+            self.play_row(nxt)
+        elif d > 0:
+            self.stop_player()
+
+    def stop_player(self):
+        self.player.stop()
+        self.playing_path = None
+        self.b_play.setIcon(self.icons["play"])
+        self.seek.setValue(0)
+        self.seek.setEnabled(False)
+        self.ptime.setText("0:00 / 0:00")
+        self.win.player_stopped()
+
+    def do_seek(self):
+        self.seeking = False
+        p = self.player
+        if p.duration:
+            p.seek(self.seek.value() / 1000 * p.duration)
+
+    def set_player_volume(self, v):
+        self.player.set_volume(v / 100, muted=self.player.paused)
+        self.win.prefs["PlayerVolume"] = v / 100
+
+    def player_tick(self):
+        p = self.player
+        if not self.playing_path:
+            return
+        dur, pos = p.duration, p.position
+        if dur and not self.seeking:
+            self.seek.setValue(int(min(1.0, pos / dur) * 1000))
+        self.ptime.setText(f"{fmt_dur(pos) or '0:00'} / {fmt_dur(dur) or '0:00'}")
+        if p.ended:
+            self.step(1)                       # carry on with the next track in the list
+
+    # ------------------------------------------------------------ folders / scanning
+    def folders(self):
+        fs = self.win.prefs.get("LibraryFolders") or []
+        if not fs:
+            fs = sorted({c.dir.text().strip() for c in self.win.ctxs.values() if c.dir.text().strip()})
+        return fs
+
+    def edit_folders(self):
+        d = QDialog(self)
+        d.setWindowTitle("Library folders")
+        d.resize(560, 340)
+        v = QVBoxLayout(d)
+        v.addWidget(label("The Library shows every music file in these folders (and their sub-folders).", "subtitle", wrap=True))
+        lst = QListWidget()
+        lst.addItems(self.folders())
+        v.addWidget(lst, 1)
+        add, rm, ok = button("Add folder...", w=120, h=32), button("Remove", w=90, h=32), button("Done", "primary", 90, 32)
+        v.addLayout(hbox(add, rm, "stretch", ok))
+
+        def do_add():
+            f = QFileDialog.getExistingDirectory(d, "Add a music folder", str(Path.home()))
+            if f and not lst.findItems(str(Path(f)), Qt.MatchExactly):
+                lst.addItem(str(Path(f)))
+        add.clicked.connect(do_add)
+        rm.clicked.connect(lambda: [lst.takeItem(lst.row(i)) for i in lst.selectedItems()])
+        ok.clicked.connect(d.accept)
+        d.exec()
+        self.win.prefs["LibraryFolders"] = [lst.item(i).text() for i in range(lst.count())]
+        self.rescan(force=True)
+
+    def on_show(self):
+        if self.dirty or time.time() - self.last_scan > 120:
+            self.rescan()
+
+    def rescan(self, force=False):
+        if self.scanning:
+            return
+        self.scanning = True
+        self.dirty = False
+        folders = self.folders()
+        set_status(self.count, "scanning your folders...", "muted")
+
+        def done(res, err):
+            self.scanning = False
+            self.last_scan = time.time()
+            if res is not None:
+                self.all = res
+            self.apply_filter()
+        in_thread(lambda report: self.lib.scan(folders, lambda i, n: report((i, n))), done,
+                  lambda x: set_status(self.count, f"reading tags... {x[0]} of {x[1]}", "muted"))
+
+    # ------------------------------------------------------------ filtering
+    def apply_filter(self):
+        q = self.search.text().strip().lower()
+        f = self.filter.currentText()
+        rows = self.all
+        if f == "Added in the last 7 days":
+            rows = [t for t in rows if t.get("added", 0) > time.time() - 7 * 86400]
+        elif f == "Missing cover art":
+            rows = [t for t in rows if not t.get("cover")]
+        elif f == "Missing title / artist":
+            rows = [t for t in rows if not t.get("title") or not t.get("artist")]
+        elif f.startswith("Low quality"):
+            rows = [t for t in rows if L.low_quality(t)]
+        elif f == "Possible duplicates":
+            keys = L.duplicate_keys(rows)
+            rows = sorted([t for t in rows if L.norm_key(t) in keys], key=L.norm_key)
+        elif f in ("MP3", "FLAC"):
+            rows = [t for t in rows if t["ext"] == "." + f.lower()]
+        elif f == "AIFF / WAV":
+            rows = [t for t in rows if t["ext"] in (".aif", ".aiff", ".wav")]
+        elif f == "M4A / AAC":
+            rows = [t for t in rows if t["ext"] in (".m4a", ".mp4", ".aac")]
+        if q:
+            rows = [t for t in rows if q in " ".join((t.get("title", ""), t.get("artist", ""), t.get("album", ""),
+                                                      t.get("genre", ""), Path(t["path"]).name)).lower()]
+        self.model.set_rows(rows)
+        n_all = len(self.all)
+        if not self.scanning:
+            set_status(self.count, f"{len(rows)} of {n_all} tracks" if len(rows) != n_all else f"{n_all} tracks", "muted")
+        if not n_all and not self.scanning:
+            self.empty.setText("No music found yet.\nDownload something, or click Folders... to add the folders where "
+                               "your music lives.")
+        elif not rows:
+            self.empty.setText("Nothing matches the search / filter.")
+        else:
+            self.empty.setText("")
+        self.empty.setVisible(not rows)
+        self.load_selection()
+
+    # ------------------------------------------------------------ editing
+    def selected(self):
+        rows = sorted({i.row() for i in self.table.selectionModel().selectedRows()})
+        return [self.model.rows[r] for r in rows if r < len(self.model.rows)]
+
+    def load_selection(self):
+        self.sel = self.selected()
+        self.edited.clear()
+        self.cover_bytes = None
+        n = len(self.sel)
+        for w in (*self.fields.values(), self.b_img, self.b_find, self.b_paste_img, self.b_rm_img, self.b_save,
+                  self.b_revert, self.b_rename, self.b_show):
+            w.setEnabled(n > 0)
+        self.sel_label.setText(f"{n} selected" if n else "Select tracks to edit them (Ctrl / Shift for many)")
+        for k, e in self.fields.items():
+            vals = {t.get(k, "") for t in self.sel}
+            same = len(vals) == 1
+            e.setText(next(iter(vals)) if same else "")
+            e.setPlaceholderText(KEEP if len(vals) > 1 else "")
+        self.edit_status.setText("")
+        if n == 1:
+            t = self.sel[0]
+            self.info.setText(f"{L.quality_text(t)}  ·  {fmt_dur(t.get('length'))}  ·  "
+                              f"{t.get('size', 0) / 1048576:.1f} MB\n{Path(t['path']).parent.name} / {Path(t['path']).name}")
+            self.info.setToolTip(t["path"])
+            data, _ = L.read_cover(t["path"])
+            self.show_cover(data)
+        elif n > 1:
+            self.info.setText(f"{n} tracks - only the fields you change are written; covers are set for all of them.")
+            data, _ = L.read_cover(self.sel[0]["path"])
+            self.show_cover(data, note=f"{n} tracks")
+        else:
+            self.info.setText("")
+            self.show_cover(None)
+
+    def show_cover(self, data, note=""):
+        pm = QPixmap()
+        if data and pm.loadFromData(data):
+            self.cover.setPixmap(pm.scaled(148, 148, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        else:
+            self.cover.setPixmap(QPixmap())
+            self.cover.setText("no cover\n\ndrop an image here" if self.sel else "")
+        self.cover.setToolTip(note)
+
+    def set_cover(self, data):
+        """New cover chosen (b"" = remove): shown now, written on Save."""
+        if not self.sel:
+            return
+        if data:
+            data = normalize_image(data)
+            if not data:
+                set_status(self.edit_status, "That is not an image the app can read", "warn")
+                return
+        self.cover_bytes = data
+        self.show_cover(data)
+        set_status(self.edit_status, "New cover - press Save to file" if data else "Cover will be removed - press Save to file", "warn")
+
+    def pick_image(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Choose cover art", str(Path.home() / "Pictures"),
+                                              "Images (*.jpg *.jpeg *.png *.webp *.bmp)")
+        if path:
+            self.set_cover(Path(path).read_bytes())
+
+    def paste_image(self):
+        md = QApplication.clipboard().mimeData()
+        if md.hasImage():
+            ba = QByteArray()
+            buf = QBuffer(ba)
+            buf.open(QIODevice.WriteOnly)
+            md.imageData().save(buf, "PNG")
+            self.set_cover(bytes(ba))
+        elif md.hasUrls() and md.urls()[0].isLocalFile():
+            self.set_cover(Path(md.urls()[0].toLocalFile()).read_bytes())
+        else:
+            set_status(self.edit_status, "No image on the clipboard (copy an image first)", "warn")
+
+    def find_cover(self):
+        t = self.sel[0] if self.sel else {}
+        q = " ".join(x for x in (t.get("artist", ""), t.get("album") or t.get("title", "")) if x) or Path(t.get("path", "")).stem
+        d = CoverSearchDialog(self, q)
+        if d.exec() and d.result:
+            self.set_cover(d.result)
+
+    def save(self):
+        if not self.sel:
+            return
+        values = {k: self.fields[k].text().strip() for k in self.edited}
+        cover = self.cover_bytes
+        if not values and cover is None:
+            set_status(self.edit_status, "Nothing changed", "muted")
+            return
+        targets = [t["path"] for t in self.sel]
+        busy = {t["path"] for t in self.sel if self._in_use(t["path"])}
+        if busy:
+            set_status(self.edit_status, "One of these files is being downloaded right now - try again in a moment", "warn")
+            return
+        self.b_save.setEnabled(False)
+        set_status(self.edit_status, f"Writing {len(targets)} file(s)...", "muted")
+
+        def work(report):
+            errors = []
+            for i, p in enumerate(targets, 1):
+                try:
+                    if values:
+                        L.write_tags(p, values)
+                    if cover is not None:
+                        L.write_cover(p, cover or None)
+                    self.lib.refresh(p)
+                except Exception as e:  # noqa: BLE001
+                    errors.append(f"{Path(p).name}: {e}")
+                report(i)
+            self.lib.save()
+            return errors
+
+        def done(errors, err):
+            self.b_save.setEnabled(True)
+            self.all = list(self.lib.tracks.values())
+            for p in targets:
+                self.model.row_changed(p)
+            for i, t in enumerate(self.model.rows):
+                if t["path"] in self.lib.tracks:
+                    self.model.rows[i] = self.lib.tracks[t["path"]]
+            self.model.layoutChanged.emit()
+            if errors or err:
+                set_status(self.edit_status, f"Saved, but {len(errors)} file(s) failed: " + "; ".join(errors[:3]), "error")
+            else:
+                set_status(self.edit_status, f"Saved into {len(targets)} file(s)", "success")
+            self.edited.clear()
+            self.cover_bytes = None
+        in_thread(work, done, lambda i: set_status(self.edit_status, f"Writing {i} of {len(targets)}...", "muted"))
+
+    def _in_use(self, path):
+        """A file the running download may still be writing to."""
+        w = self.win
+        if not w.busy or w.job_ctx is None or not hasattr(w.job_ctx, "dir"):
+            return False
+        try:
+            return Path(path).resolve().is_relative_to(Path(w.job_ctx.dir.text()).resolve()) and \
+                time.time() - Path(path).stat().st_mtime < 120
+        except (OSError, ValueError):
+            return False
+
+    # ------------------------------------------------------------ actions
+    def context_menu(self, pos):
+        if not self.selected():
+            return
+        m = QMenu(self)
+        m.addAction("Show in folder", self.show_in_folder)
+        m.addAction("Find cover art online...", self.find_cover)
+        m.addAction("Rename files from tags...", self.rename)
+        m.addSeparator()
+        m.addAction("Export to rekordbox...", self.export_rekordbox)
+        m.exec(self.table.viewport().mapToGlobal(pos))
+
+    def show_in_folder(self):
+        if self.sel:
+            import subprocess
+            import sys
+            p = self.sel[0]["path"]
+            if sys.platform == "win32":
+                subprocess.Popen(["explorer", "/select,", p])
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", "-R", p])
+            else:
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(p).parent)))
+
+    def rename(self):
+        tracks = self.sel or []
+        if not tracks:
+            return
+        d = QDialog(self)
+        d.setWindowTitle("Rename files from tags")
+        d.resize(720, 460)
+        v = QVBoxLayout(d)
+        v.addWidget(label(f"New file names for {len(tracks)} selected track(s). Fields: {{artist}} {{title}} {{album}} "
+                          "{track} {year} {genre}", "subtitle", wrap=True))
+        pat = combo(PATTERNS)
+        pat.setEditable(True)
+        pat.setCurrentText(self.win.prefs.get("RenamePattern") or PATTERNS[0])
+        v.addWidget(pat)
+        prev = QListWidget()
+        v.addWidget(prev, 1)
+        info = label("", "small")
+        ok, cancel = button("Rename", "primary", 110, 34), button("Cancel", w=90, h=34)
+        v.addLayout(hbox(info, "stretch", cancel, ok))
+
+        def preview():
+            prev.clear()
+            plan = L.rename_plan(tracks, pat.currentText())
+            for a, b in plan[:300]:
+                prev.addItem(f"{Path(a).name}   →   {Path(b).name}")
+            info.setText(f"{len(plan)} file(s) will be renamed" + ("" if plan else " - names already match"))
+            ok.setEnabled(bool(plan))
+            return plan
+        pat.currentTextChanged.connect(lambda *_: preview())
+        cancel.clicked.connect(d.reject)
+        ok.clicked.connect(d.accept)
+        preview()
+        if d.exec() != QDialog.Accepted:
+            return
+        self.win.prefs["RenamePattern"] = pat.currentText()
+        plan = L.rename_plan(tracks, pat.currentText())
+        done_n, errors = 0, []
+        for a, b in plan:
+            if self._in_use(a):
+                errors.append(f"{Path(a).name}: being downloaded")
+                continue
+            try:
+                Path(a).rename(b)
+                self.lib.move(a, b)
+                done_n += 1
+            except OSError as e:
+                errors.append(f"{Path(a).name}: {e.strerror}")
+        self.lib.save()
+        self.all = list(self.lib.tracks.values())
+        self.apply_filter()
+        set_status(self.edit_status, f"Renamed {done_n} file(s)" + (f", {len(errors)} failed: " + "; ".join(errors[:2]) if errors else ""),
+                   "error" if errors else "success")
+
+    # ------------------------------------------------------------ DJ software (optional - only for those who want it)
+    def dj_menu(self):
+        m = QMenu(self)
+        m.addAction("Export to rekordbox (XML)...", self.export_rekordbox)
+        m.addAction("Open rbxport", self.open_rbxport)
+        m.addSeparator()
+        m.addAction("How do I get this into rekordbox?", self.rekordbox_help)
+        m.exec(self.b_dj.mapToGlobal(self.b_dj.rect().bottomLeft()))
+
+    def export_rekordbox(self):
+        sel = self.selected()
+        shown = list(self.model.rows)
+        d = QDialog(self)
+        d.setWindowTitle("Export to rekordbox")
+        d.resize(520, 260)
+        v = QVBoxLayout(d)
+        v.addWidget(label("Makes a rekordbox playlist file (XML). rekordbox reads it and adds the playlist - "
+                          "your files stay where they are.", "subtitle", wrap=True))
+        what = combo(([f"The {len(sel)} selected tracks"] if sel else []) + [f"Everything shown now ({len(shown)} tracks)",
+                                                                              "One playlist per folder (shown tracks)"])
+        name = line_edit(f"Ultimate DJ {datetime.now():%Y-%m-%d}", "playlist name")
+        v.addWidget(field("Tracks", what))
+        v.addWidget(field("Playlist name", name))
+        ok, cancel = button("Save XML...", "primary", 120, 34), button("Cancel", w=90, h=34)
+        v.addStretch(1)
+        v.addLayout(hbox("stretch", cancel, ok))
+        ok.clicked.connect(d.accept)
+        cancel.clicked.connect(d.reject)
+        if d.exec() != QDialog.Accepted:
+            return
+        choice = what.currentText()
+        if choice.startswith("The "):
+            playlists = {name.text().strip() or "Ultimate DJ": sel}
+        elif choice.startswith("Everything"):
+            playlists = {name.text().strip() or "Ultimate DJ": shown}
+        else:
+            playlists = {}
+            for t in shown:
+                playlists.setdefault(Path(t["path"]).parent.name or "Music", []).append(t)
+        if not any(playlists.values()):
+            return
+        default = self.win.prefs.get("RekordboxXml") or str(Path.home() / "Music" / "ultimate-dj-rekordbox.xml")
+        path, _ = QFileDialog.getSaveFileName(self, "Save the rekordbox XML", default, "rekordbox XML (*.xml)")
+        if not path:
+            return
+        n = L.rekordbox_xml(playlists, path)
+        self.win.prefs["RekordboxXml"] = path
+        QMessageBox.information(self, "Exported", f"Saved {n} track(s) in {len(playlists)} playlist(s):\n{path}\n\n"
+                                + self.rekordbox_steps())
+
+    @staticmethod
+    def rekordbox_steps():
+        return ("To use it in rekordbox:\n"
+                "1. rekordbox > Preferences > Advanced > Database > rekordbox xml: choose this file\n"
+                "2. In the left sidebar open 'rekordbox xml', right-click the playlist > Import Playlist\n"
+                "Then export to USB from rekordbox - or with rbxport.")
+
+    def rekordbox_help(self):
+        QMessageBox.information(self, "rekordbox", "Only needed if you use rekordbox.\n\n" + self.rekordbox_steps())
+
+    def open_rbxport(self):
+        import subprocess
+        exe = self.win.prefs.get("Rbxport") or ""
+        if not exe or not Path(exe).exists():
+            exe, _ = QFileDialog.getOpenFileName(self, "Where is rbxport? (choose the app)", str(Path.home()),
+                                                 "Programs (*.exe *.app);;All files (*)")
+            if not exe:
+                return
+            self.win.prefs["Rbxport"] = exe
+        try:
+            if exe.endswith(".app"):
+                subprocess.Popen(["open", exe])
+            else:
+                subprocess.Popen([exe], cwd=str(Path(exe).parent))
+        except OSError as e:
+            QMessageBox.warning(self, "rbxport", f"Could not start rbxport: {e}")

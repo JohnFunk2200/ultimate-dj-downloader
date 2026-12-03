@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+dist/
+packaging/build/
+logs/
+tidal_credentials.json
+ytdlp_gui/_tidal_key.py
+.claude/
