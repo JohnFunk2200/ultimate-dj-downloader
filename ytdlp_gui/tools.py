@@ -209,12 +209,19 @@ def install_ytdlp(progress=None, tag: str = "") -> str:
         if rc != 0:
             raise ToolError(f"The new yt-dlp would not start - kept the old one.\n{out[-400:]}")
         old = TOOLS_DIR / "yt-dlp.old"
+        if YTDLP_DIR.is_file():
+            # Single-file yt-dlp from v3.0. On macOS/Linux it has the same name as the new folder (EXE is "").
+            YTDLP_DIR.unlink()
         if YTDLP_DIR.exists():
+            if old.is_file():
+                old.unlink()
             shutil.rmtree(old, ignore_errors=True)
             os.replace(YTDLP_DIR, old)
         os.replace(new, YTDLP_DIR)
         for legacy in (TOOLS_DIR / f"yt-dlp{EXE}", TOOLS_DIR / f"yt-dlp.old{EXE}"):   # single-file builds of v3.0
-            legacy.unlink(missing_ok=True)
+            # Without .exe these names are the yt-dlp folder and its backup, so only ever delete plain files
+            if legacy.is_file():
+                legacy.unlink()
     finally:
         zpath.unlink(missing_ok=True)
         shutil.rmtree(new, ignore_errors=True)
