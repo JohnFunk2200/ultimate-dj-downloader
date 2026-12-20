@@ -30,6 +30,8 @@ MATCH_SOURCES = {
     "YouTube Music, then YouTube  (recommended)": ["ytm", "yt"],
     "YouTube Music only": ["ytm"],
     "YouTube only": ["yt"],
+    "Soulseek, then YouTube Music  (FLAC / 320 first)": ["slsk", "ytm", "yt"],
+    "Soulseek only": ["slsk"],
 }
 
 CV_FORMATS = {

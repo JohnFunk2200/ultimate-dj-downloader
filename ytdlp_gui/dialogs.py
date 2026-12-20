@@ -1,10 +1,10 @@
-"""Dialogs: paste a link, search for a song, first-run tool setup, tools & updates."""
+"""Dialogs: paste a link, search for a song, first-run tool setup, tools & updates, Soulseek login."""
 
 import uuid
 
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QDialog, QGridLayout, QMessageBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDialog, QGridLayout, QMessageBox, QVBoxLayout
 
 from . import tools
 from .paths import TOOLS_DIR
@@ -186,7 +186,8 @@ class SearchDialog(QDialog):
 
 
 # ---------------------------------------------------------------- tools
-NICE = {"yt-dlp": "yt-dlp (the downloader)", "ffmpeg": "ffmpeg (audio / video converter)", "deno": "deno (needed for YouTube)"}
+NICE = {"yt-dlp": "yt-dlp (the downloader)", "ffmpeg": "ffmpeg (audio / video converter)", "deno": "deno (needed for YouTube)",
+        "sockseek": "sockseek (Soulseek, optional)"}
 
 
 def _mb(n):
@@ -261,7 +262,7 @@ class ToolsDialog(QDialog):
         super().__init__(app)
         self.app = app
         self.setWindowTitle("Tools & updates")
-        self.resize(600, 330)
+        self.resize(620, 360)
         v = QVBoxLayout(self)
         v.setContentsMargins(24, 18, 24, 18)
         v.setSpacing(10)
@@ -274,8 +275,9 @@ class ToolsDialog(QDialog):
         self.vers = {}
         self.btns = []
         actions = {"yt-dlp": ("Update now", self.update_ytdlp), "ffmpeg": ("Reinstall", lambda: self.reinstall("ffmpeg")),
-                   "deno": ("Update", lambda: self.reinstall("deno"))}
-        for r, name in enumerate(("yt-dlp", "ffmpeg", "deno")):
+                   "deno": ("Update", lambda: self.reinstall("deno")),
+                   "sockseek": ("Install / update", lambda: self.reinstall("sockseek"))}
+        for r, name in enumerate(("yt-dlp", "ffmpeg", "deno", "sockseek")):
             g.addWidget(label(NICE[name], "semi"), r, 0)
             self.vers[name] = label("...", "small")
             g.addWidget(self.vers[name], r, 1)
@@ -301,7 +303,7 @@ class ToolsDialog(QDialog):
 
     def refresh(self):
         def work(_):
-            return {n: tools.version(n) or "not installed" for n in ("yt-dlp", "ffmpeg", "deno")}
+            return {n: tools.version(n) or "not installed" for n in ("yt-dlp", "ffmpeg", "deno", "sockseek")}
 
         def done(res, err):
             if res:
@@ -367,116 +369,63 @@ class ToolsDialog(QDialog):
         self.app.refresh_tool_label()
 
 
-# ---------------------------------------------------------------- look picker
-class _ThemeCard(QWidget):
-    def __init__(self, key, on_pick):
-        super().__init__()
-        self.key, self.on_pick = key, on_pick
-        self.selected = False
-        self.setFixedSize(300, 190)
-        self.setCursor(Qt.PointingHandCursor)
-        self._pm = None
+# ---------------------------------------------------------------- Soulseek login
+class SoulseekDialog(QDialog):
+    """Soulseek user name, password and (optional) listening port. Saved in the app's settings folder only."""
 
-    def mousePressEvent(self, e):
-        self.on_pick(self.key)
-
-    def mouseDoubleClickEvent(self, e):
-        self.on_pick(self.key, accept=True)
-
-    def paintEvent(self, e):
-        from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
-        from PySide6.QtCore import QRectF
-        from .backdrop import render_backdrop
-        from .theme import THEMES, _loaded, to_qcolor
-        t = THEMES[self.key]
-        pal = t["colors"]
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        w, h = self.width(), self.height()
-        if self._pm is None:
-            self._pm = render_backdrop(self.key, w, h, seed=11) if self.key != "classic" else None
-        clip = QPainterPath()
-        clip.addRoundedRect(QRectF(0, 0, w, h), 10, 10)
-        p.setClipPath(clip)
-        if self._pm:
-            p.drawPixmap(0, 0, self._pm)
-        else:
-            p.fillRect(self.rect(), QColor(pal["Bg"]))
-        # a little mock window: sidebar + card + button
-        p.fillRect(QRectF(0, 0, 70, h), to_qcolor(pal["SideBg"]))
-        p.fillRect(QRectF(10, 30, 50, 8), QColor(pal["Accent"]))
-        for i in range(3):
-            p.fillRect(QRectF(10, 52 + i * 16, 40 - i * 6, 6), QColor(pal["Sub"]))
-        r_card = t["radius"][0]
-        card = QPainterPath()
-        card.addRoundedRect(QRectF(84, 52, w - 98, 84), r_card * 0.6, r_card * 0.6)
-        p.fillPath(card, to_qcolor(pal["CardBg"]))
-        p.setPen(QPen(QColor(pal["Border"]), 1))
-        p.drawPath(card)
-        tf = QFont(_loaded.get(t["fonts"][0] or "", "") or "Segoe UI")
-        tf.setPixelSize(22 if self.key == "hacker" else 15)
-        p.setFont(tf)
-        p.setPen(QColor(pal["Accent"] if self.key != "classic" else pal["Text"]))
-        p.drawText(QRectF(84, 14, w - 90, 34), Qt.AlignVCenter | Qt.AlignLeft, t["label"].upper() if self.key != "y2k" else t["label"].lower())
-        for i in range(3):
-            p.fillRect(QRectF(96, 66 + i * 14, (w - 130) * (0.9 - i * 0.2), 5), QColor(pal["Muted"]))
-        btn = QPainterPath()
-        btn.addRoundedRect(QRectF(96, 146, 110, 28), t["radius"][2], t["radius"][2])
-        p.fillPath(btn, QColor(pal["Accent"]))
-        bf = QFont(_loaded.get(t["fonts"][1] or "", "") or "Segoe UI")
-        bf.setPixelSize(12)
-        bf.setBold(True)
-        p.setFont(bf)
-        p.setPen(QColor(pal["OnAccent"]))
-        p.drawText(QRectF(96, 146, 110, 28), Qt.AlignCenter, "Download")
-        p.setClipping(False)
-        p.setPen(QPen(QColor(pal["Accent"]) if self.selected else QColor(128, 128, 128, 120), 3 if self.selected else 1))
-        p.setBrush(Qt.NoBrush)
-        p.drawRoundedRect(QRectF(1.5, 1.5, w - 3, h - 3), 10, 10)
-
-
-class ThemeDialog(QDialog):
-    """Pick a look. .choice holds the key after exec()."""
-
-    def __init__(self, parent, current):
+    def __init__(self, parent, prefs):
         super().__init__(parent)
-        from PySide6.QtWidgets import QGridLayout as Grid
-        from .theme import THEMES
-        self.setWindowTitle("Change the look")
-        self.choice = current
+        self.prefs = prefs
+        self.setWindowTitle("Soulseek")
+        self.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
+        self.resize(560, 360)
         v = QVBoxLayout(self)
-        v.setContentsMargins(22, 16, 22, 16)
+        v.setContentsMargins(24, 18, 24, 18)
         v.setSpacing(10)
-        v.addWidget(label("Pick a look", "title"))
-        v.addWidget(label("The app restarts with the new look (downloads are never interrupted - it waits until "
-                          "they are done). Double-click a look to use it right away.", "subtitle", wrap=True))
-        g = Grid()
-        g.setSpacing(14)
-        self.cards, self.descs = {}, {}
-        for i, key in enumerate(("hacker", "bladerunner", "y2k", "classic")):
-            card = _ThemeCard(key, self.pick)
-            self.cards[key] = card
-            box = QVBoxLayout()
-            box.setSpacing(4)
-            box.addWidget(card)
-            d = label(f"<b>{THEMES[key]['label']}</b>  -  {THEMES[key]['desc']}", "small", wrap=True)
-            d.setFixedSize(300, 38)
-            d.setAlignment(Qt.AlignTop | Qt.AlignLeft)
-            box.addWidget(d)
-            g.addLayout(box, i // 2, i % 2)
+        v.addWidget(label("Soulseek login", "title"))
+        v.addWidget(label("Songs are looked up on Soulseek by artist, title and length, and the best file is picked "
+                          "(FLAC or 320 kbps first). New to Soulseek? Pick any user name and password - the account is "
+                          "made the first time you log in. Only download music you are allowed to.", "subtitle", wrap=True))
+        g = QGridLayout()
+        g.setHorizontalSpacing(12)
+        g.setVerticalSpacing(8)
+        self.user = line_edit(prefs.get("SlskUser", ""), "user name")
+        self.pw = line_edit(prefs.get("SlskPass", ""), "password")
+        from PySide6.QtWidgets import QLineEdit
+        self.pw.setEchoMode(QLineEdit.Password)
+        self.port = line_edit(str(prefs.get("SlskPort") or ""), "49998  (default)")
+        self.port.setMaximumWidth(160)
+        g.addWidget(label("User name", "semi"), 0, 0)
+        g.addWidget(self.user, 0, 1)
+        g.addWidget(label("Password", "semi"), 1, 0)
+        g.addWidget(self.pw, 1, 1)
+        g.addWidget(label("Listening port", "semi"), 2, 0)
+        g.addWidget(self.port, 2, 1)
         v.addLayout(g)
-        ok, cancel = button("Use this look", "primary", 150, 36), button("Cancel", w=90, h=36)
-        ok.clicked.connect(self.accept)
+        v.addWidget(label("Listening port: leave empty unless you use a VPN with port forwarding (e.g. Proton VPN on a "
+                          "P2P server) - then enter the port the VPN shows. An open port finds more files.", "small",
+                          wrap=True))
+        v.addWidget(label("The password is stored in plain text in the app's settings folder on this computer.",
+                          "small", wrap=True))
+        self.status = ElidedLabel("", "status")
+        v.addWidget(self.status)
+        v.addStretch(1)
+        ok, cancel = button("Save", "primary", 100, 34), button("Cancel", w=90, h=34)
+        ok.setDefault(True)
+        ok.clicked.connect(self.save)
         cancel.clicked.connect(self.reject)
         v.addLayout(hbox("stretch", cancel, ok))
-        from PySide6.QtWidgets import QLayout
-        v.setSizeConstraint(QLayout.SetFixedSize)     # never squeeze the previews
-        self.pick(current)
 
-    def pick(self, key, accept=False):
-        self.choice = key
-        for k, c in self.cards.items():
-            c.selected = k == key
-            c.update()
-        if accept:
-            self.accept()
+    def save(self):
+        user, pw, port = self.user.text().strip(), self.pw.text(), self.port.text().strip()
+        if not user or not pw:
+            set_status(self.status, "Enter a user name and a password.", "warn")
+            return
+        if port and not (port.isdigit() and 1024 <= int(port) <= 65535):
+            set_status(self.status, "The port must be a number from 1024 to 65535 (or leave it empty).", "warn")
+            return
+        if "\n" in user or "\n" in pw:
+            set_status(self.status, "No line breaks, please.", "warn")
+            return
+        self.prefs.update(SlskUser=user, SlskPass=pw, SlskPort=int(port) if port else 0)
+        self.accept()

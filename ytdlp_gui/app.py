@@ -78,16 +78,16 @@ def main() -> int:
     app.setApplicationName("Ultimate DJ Downloader")
     app.setStyle("Fusion")
     ensure_dirs()
-    theme = "hacker"
+    theme = "space"
     for f in (SETTINGS_FILE, CONFIG_DIR / "settings2.json"):
         try:
             import json
-            theme = json.loads(f.read_text("utf-8-sig")).get("Theme", "hacker")
+            theme = json.loads(f.read_text("utf-8-sig")).get("Theme", "space")
             break
         except (OSError, ValueError):
             continue
     use_theme(theme)
-    try:   # title bars follow the look (light for Y2K, dark for the others) on Windows 11 / macOS
+    try:   # title bars follow the look (light for Y2K, dark for Space) on Windows 11 / macOS
         from .theme import light
         app.styleHints().setColorScheme(Qt.ColorScheme.Light if light() else Qt.ColorScheme.Dark)
     except Exception:

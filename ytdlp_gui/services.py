@@ -40,6 +40,65 @@ def fmt_dur(sec) -> str:
     return f"{h}:{m:02}:{s:02}" if h else f"{m}:{s:02}"
 
 
+def parse_time(s):
+    """'90', '1:30', '1:02:30', '1:02:30.5', '1h2m30s' -> seconds (float). '' -> None. Bad input -> ValueError."""
+    s = (s or "").strip().lower().replace(",", ".")
+    if not s:
+        return None
+    m = re.fullmatch(r"(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:(\d+(?:\.\d+)?)s)?", s)
+    if m and any(m.groups()):
+        h, mi, se = m.groups()
+        return int(h or 0) * 3600 + int(mi or 0) * 60 + float(se or 0)
+    parts = s.split(":")
+    if not 1 <= len(parts) <= 3 or not all(re.fullmatch(r"\d+(\.\d+)?", p) for p in parts):
+        raise ValueError(s)
+    if any("." in p for p in parts[:-1]) or any(float(p) >= 60 for p in parts[1:]):
+        raise ValueError(s)
+    total = 0.0
+    for p in parts:
+        total = total * 60 + float(p)
+    return total
+
+
+def cut_range(start_text, end_text):
+    """The two 'Only a part' boxes -> (start, end) in seconds, end None = to the end. Both empty -> None.
+    Raises ValueError with a message for the status line."""
+    try:
+        a = parse_time(start_text)
+    except ValueError:
+        raise ValueError(f'"{start_text}" is not a time - use e.g. 1:02:30') from None
+    try:
+        b = parse_time(end_text)
+    except ValueError:
+        raise ValueError(f'"{end_text}" is not a time - use e.g. 1:10:00') from None
+    if a is None and b is None:
+        return None
+    a = a or 0.0
+    if b is not None and b <= a:
+        raise ValueError("The end time must be after the start time")
+    return a, b
+
+
+def fmt_clock(sec) -> str:
+    """Seconds -> 1:02:30 / 4:05 (keeps tenths when given)."""
+    t = float(sec)
+    whole = int(t)
+    h, rem = divmod(whole, 3600)
+    m, s = divmod(rem, 60)
+    frac = f"{t - whole:.1f}"[1:] if t - whole >= 0.05 else ""
+    return f"{h}:{m:02}:{s:02}{frac}" if h else f"{m}:{s:02}{frac}"
+
+
+def cut_args(rng) -> tuple:
+    """(yt-dlp arguments, file name suffix) for a cut range from cut_range()."""
+    if not rng:
+        return [], ""
+    a, b = rng
+    end = "inf" if b is None else f"{b:g}"
+    label = f"{fmt_clock(a)}-{fmt_clock(b) if b is not None else 'end'}".replace(":", ".")
+    return ["--download-sections", f"*{a:g}-{end}", "--force-keyframes-at-cuts"], f" (part {label})"
+
+
 def fmt_diff(a, b) -> str:
     a, b = to_float(a), to_float(b)
     if not a or not b:

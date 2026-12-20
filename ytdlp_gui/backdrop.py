@@ -8,10 +8,11 @@ import math
 import random
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import (QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient)
+from PySide6.QtGui import (QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
+                           QRadialGradient)
 from PySide6.QtWidgets import QWidget
 
-from .theme import C, THEMES, mono_family, theme_name
+from .theme import C, THEMES, theme_name
 
 
 def _c(v, a=None):
@@ -42,72 +43,8 @@ def render_backdrop(name, w, h, seed=7):
     p.setRenderHint(QPainter.Antialiasing)
     rnd = random.Random(seed)
 
-    if name == "hacker":
-        f = QFont(mono_family())
-        f.setPixelSize(13)
-        p.setFont(f)
-        glyphs = "01アイウエオカキクケコサシスセソ<>/{}[]#$%&*+=ｱｲｳｴｵ"
-        for col in range(0, w, 16):
-            if rnd.random() < 0.55:
-                continue
-            start = rnd.randint(-h, h)
-            length = rnd.randint(8, 40)
-            for i in range(length):
-                y = start + i * 16
-                if 0 <= y < h:
-                    a = 8 + 34 * (i / length)
-                    p.setPen(_c(pal["Accent"], a if i < length - 1 else 70))
-                    p.drawText(col, y, rnd.choice(glyphs))
-        g = QRadialGradient(w * 0.6, h * 0.45, max(w, h) * 0.8)
-        g.setColorAt(0, _c("#000000", 0))
-        g.setColorAt(1, _c("#000000", 170))
-        p.fillRect(0, 0, w, h, g)
-
-    elif name == "bladerunner":
-        g = QLinearGradient(0, 0, 0, h)
-        g.setColorAt(0, _c("#04050C"))
-        g.setColorAt(0.55, _c("#0E0B22"))
-        g.setColorAt(0.82, _c("#2A1028"))
-        g.setColorAt(1, _c("#3D1A0B"))
-        p.fillRect(0, 0, w, h, g)
-        for cx, cy, r, col, a in ((w * 0.85, h * 1.02, h * 0.75, "#FF7A00", 150), (w * 0.15, h * 0.95, h * 0.55, "#FF2F7A", 110),
-                                  (w * 0.55, h * 0.15, h * 0.6, "#2A3CFF", 55)):
-            rg = QRadialGradient(cx, cy, r)
-            rg.setColorAt(0, _c(col, a))
-            rg.setColorAt(1, _c(col, 0))
-            p.fillRect(0, 0, w, h, rg)
-        # far skyline (hazy) then near skyline (dark) with lit windows
-        for layer, (base, hmin, hmax, shade, win_a) in enumerate(((0.80, 0.10, 0.32, "#1A1430", 55),
-                                                                  (0.90, 0.12, 0.42, "#07060E", 140))):
-            x = -rnd.randint(0, 40)
-            while x < w:
-                bw = rnd.randint(28, 90)
-                bh = int(h * rnd.uniform(hmin, hmax))
-                top = int(h * base) - bh + int(h * 0.12)
-                p.fillRect(x, top, bw, h - top, _c(shade))
-                if rnd.random() < 0.3:      # antenna
-                    p.fillRect(x + bw // 2, top - rnd.randint(8, 30), 2, 30, _c(shade))
-                for wy in range(top + 6, h - 4, 9):
-                    for wx in range(x + 4, x + bw - 4, 7):
-                        if rnd.random() < 0.09:
-                            p.fillRect(wx, wy, 3, 4, _c(rnd.choice(["#FFB347", "#FFD9A0", "#29D3FF", "#FF3D8B"]), win_a))
-                x += bw + rnd.randint(0, 6)
-        # neon signs
-        for _ in range(5):
-            sx, sy = rnd.randint(0, w), int(h * rnd.uniform(0.55, 0.8))
-            col = rnd.choice(["#FF3D8B", "#29D3FF", "#FF9F1C"])
-            for wdt, a in ((10, 25), (5, 60), (2, 230)):
-                p.fillRect(QRectF(sx - wdt / 2, sy, wdt, rnd.randint(40, 70) if wdt == 10 else 55), _c(col, a))
-        # rain
-        p.setPen(QPen(_c("#9FB6FF", 26), 1))
-        for _ in range(int(w * h / 2600)):
-            x, y = rnd.uniform(0, w), rnd.uniform(0, h)
-            ln = rnd.uniform(12, 34)
-            p.drawLine(QPointF(x, y), QPointF(x - ln * 0.18, y + ln))
-        vg = QRadialGradient(w / 2, h / 2, max(w, h) * 0.75)
-        vg.setColorAt(0.55, _c("#000000", 0))
-        vg.setColorAt(1, _c("#000000", 150))
-        p.fillRect(0, 0, w, h, vg)
+    if name == "space":
+        _paint_space(p, w, h, rnd)
 
     elif name == "y2k":
         g = QLinearGradient(0, 0, 0, h)
@@ -152,6 +89,123 @@ def render_backdrop(name, w, h, seed=7):
     return pm
 
 
+def _paint_space(p, w, h, rnd):
+    """Deep space: a soft nebula band, dust lanes, a field of stars and a few bright ones with light spikes."""
+    g = QLinearGradient(0, 0, w, h)
+    g.setColorAt(0, _c("#0B1644"))
+    g.setColorAt(0.5, _c("#070B22"))
+    g.setColorAt(1, _c("#0C0A2A"))
+    p.fillRect(0, 0, w, h, g)
+
+    # nebula at half size, scaled up: soft clouds for little cost
+    sw, sh = max(2, w // 2), max(2, h // 2)
+    neb = QImage(sw, sh, QImage.Format_ARGB32_Premultiplied)
+    neb.fill(Qt.transparent)
+    q = QPainter(neb)
+    q.setRenderHint(QPainter.Antialiasing)
+    q.setPen(Qt.NoPen)
+
+    def band(t):            # a gently curving band from bottom-left to top-right
+        x = sw * (-0.05 + 1.1 * t)
+        y = sh * (0.86 - 0.62 * t + 0.10 * math.sin(t * 5.2 + 0.6))
+        return x, y
+
+    def blob(x, y, r, col, a):
+        rg = QRadialGradient(x, y, r)
+        rg.setColorAt(0, _c(col, a))
+        rg.setColorAt(0.45, _c(col, a * 0.45))
+        rg.setColorAt(1, _c(col, 0))
+        q.setBrush(rg)
+        q.drawEllipse(QPointF(x, y), r, r)
+
+    span = max(sw, sh)
+    for _ in range(10):                                      # wide haze behind everything
+        t = rnd.random()
+        x, y = band(t)
+        blob(x + rnd.gauss(0, span * 0.12), y + rnd.gauss(0, span * 0.12), span * rnd.uniform(0.25, 0.45),
+             rnd.choice(["#1E3FA8", "#3A2A8C", "#163C7A"]), rnd.randint(40, 70))
+    q.setCompositionMode(QPainter.CompositionMode_Plus)       # light adds up like real gas glow
+    palette = [("#33C9EE", 6), ("#2F6BFF", 4), ("#7A5CFF", 4), ("#E25FD6", 3), ("#9FE8FF", 2)]
+    bag = [c for c, n in palette for _ in range(n)]
+    for _ in range(300):                                     # the band itself
+        t = rnd.random()
+        x, y = band(t)
+        spread = span * (0.03 + 0.08 * rnd.random())
+        blob(x + rnd.gauss(0, spread), y + rnd.gauss(0, spread), span * rnd.uniform(0.02, 0.10), rnd.choice(bag),
+             rnd.randint(14, 42))
+    for _ in range(70):                                      # long soft streaks that follow the band
+        t = rnd.random()
+        x, y = band(t)
+        x2, y2 = band(min(1.0, t + 0.02))
+        ang = math.degrees(math.atan2(y2 - y, x2 - x)) + rnd.gauss(0, 14)
+        q.save()
+        q.translate(x + rnd.gauss(0, span * 0.05), y + rnd.gauss(0, span * 0.05))
+        q.rotate(ang)
+        q.scale(rnd.uniform(2.5, 4.5), 1.0)
+        blob(0, 0, span * rnd.uniform(0.012, 0.03), rnd.choice(["#E25FD6", "#33C9EE", "#BFEFFF", "#9C7CFF"]),
+             rnd.randint(14, 34))
+        q.restore()
+    for _ in range(50):                                      # bright core along the middle of the band
+        t = rnd.uniform(0.3, 0.75)
+        x, y = band(t)
+        blob(x + rnd.gauss(0, span * 0.035), y + rnd.gauss(0, span * 0.035), span * rnd.uniform(0.015, 0.06),
+             rnd.choice(["#DFF6FF", "#BFEAFF", "#FFD6F5"]), rnd.randint(14, 32))
+    q.setCompositionMode(QPainter.CompositionMode_SourceOver)
+    for _ in range(22):                                      # dark dust lanes give it shape
+        t = rnd.random()
+        x, y = band(t)
+        blob(x + rnd.gauss(0, span * 0.05), y + rnd.gauss(0, span * 0.05), span * rnd.uniform(0.02, 0.06),
+             "#04061A", rnd.randint(40, 90))
+    q.end()
+    p.save()
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    p.drawImage(QRectF(0, 0, w, h), neb)
+    p.restore()
+
+    # stars
+    p.setPen(Qt.NoPen)
+    for _ in range(int(w * h / 1500)):
+        x, y = rnd.uniform(0, w), rnd.uniform(0, h)
+        p.setBrush(_c(rnd.choice(["#FFFFFF", "#DCE8FF", "#CFF6FF"]), rnd.randint(50, 190)))
+        r = rnd.choice((0.5, 0.7, 0.9, 1.1))
+        p.drawEllipse(QPointF(x, y), r, r)
+    for _ in range(int(w * h / 70000) + 3):
+        x, y, r = rnd.uniform(0, w), rnd.uniform(0, h), rnd.uniform(1.1, 1.6)
+        rg = QRadialGradient(x, y, r * 4)
+        rg.setColorAt(0, _c("#E8F4FF", 90))
+        rg.setColorAt(1, _c("#E8F4FF", 0))
+        p.setBrush(rg)
+        p.drawEllipse(QPointF(x, y), r * 4, r * 4)
+        p.setBrush(_c("#FFFFFF", 235))
+        p.drawEllipse(QPointF(x, y), r, r)
+    for i in range(2):                                       # a couple of bright stars with light spikes
+        x = rnd.uniform(w * 0.1, w * 0.45) if i == 0 else rnd.uniform(w * 0.6, w * 0.92)
+        y = rnd.uniform(h * 0.06, h * 0.4)
+        col = ["#FFE3C2", "#BFF6FF"][i]
+        rg = QRadialGradient(x, y, 34)
+        rg.setColorAt(0, _c(col, 200))
+        rg.setColorAt(0.25, _c(col, 70))
+        rg.setColorAt(1, _c(col, 0))
+        p.setBrush(rg)
+        p.drawEllipse(QPointF(x, y), 34, 34)
+        for ang, ln in ((0, 46), (90, 46), (45, 16), (135, 16)):
+            dx, dy = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+            for sign in (-1, 1):
+                lg = QLinearGradient(x, y, x + sign * dx * ln, y + sign * dy * ln)
+                lg.setColorAt(0, _c("#FFFFFF", 210))
+                lg.setColorAt(1, _c(col, 0))
+                p.setPen(QPen(lg, 1.4))
+                p.drawLine(QPointF(x, y), QPointF(x + sign * dx * ln, y + sign * dy * ln))
+        p.setPen(Qt.NoPen)
+        p.setBrush(_c("#FFFFFF"))
+        p.drawEllipse(QPointF(x, y), 2.2, 2.2)
+
+    vg = QRadialGradient(w * 0.55, h * 0.45, max(w, h) * 0.8)
+    vg.setColorAt(0.5, _c("#000000", 0))
+    vg.setColorAt(1, _c("#000000", 120))
+    p.fillRect(0, 0, w, h, vg)
+
+
 class Backdrop(QWidget):
     """Window background: the look's painted picture (cached per size)."""
 
@@ -163,7 +217,7 @@ class Backdrop(QWidget):
     def paintEvent(self, e):
         name = theme_name()
         if self._pm is None or self._pm.size() != self.size():
-            self._pm = render_backdrop(name, self.width(), self.height()) if name != "classic" else None
+            self._pm = render_backdrop(name, self.width(), self.height())
         p = QPainter(self)
         if self._pm is None:
             p.fillRect(self.rect(), QColor(C["Bg"]))
@@ -219,47 +273,51 @@ class Visualizer(QWidget):
         bw = w / self.BARS
 
         beat = getattr(self, "beat", 0.0)
-        if name == "hacker":
-            p.fillRect(self.rect(), _c("#000000", 150))
-            if beat > 0.05:
-                p.fillRect(self.rect(), _c(C["Accent"], int(40 * beat)))
-            p.setPen(QPen(_c(C["Border"]), 1))
-            p.drawRect(QRectF(0.5, 0.5, w - 1, h - 1))
-            for i, v in enumerate(lv):
-                blocks = int(v * (h - 18) / 5)
-                for b in range(blocks):
-                    a = 90 + 160 * b / max(1, (h - 18) / 5)
-                    p.fillRect(QRectF(i * bw + 2, h - 6 - (b + 1) * 5, bw - 3, 3), _c(C["Accent"], min(255, a)))
-                pk = h - 6 - self.peaks[i] * (h - 18)
-                p.fillRect(QRectF(i * bw + 2, pk - 2, bw - 3, 2), _c(C["Hot"]))
-            f = QFont(mono_family())
-            f.setPixelSize(10)
-            p.setFont(f)
-            p.setPen(_c(C["Sub"]))
-            p.drawText(QRectF(6, 2, w - 12, 12), Qt.AlignLeft, "-- NO SIGNAL --" if idle else "SIGNAL  ////")
-
-        elif name == "bladerunner":
+        if name == "space":
+            path = QPainterPath()
+            path.addRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), 14, 14)
             g = QLinearGradient(0, 0, 0, h)
-            g.setColorAt(0, _c("#0A0B1E", 230))
-            g.setColorAt(1, _c("#2A1020", 230))
-            p.fillRect(self.rect(), g)
-            for i, v in enumerate(lv):          # skyline bars, windows light up with the level
-                bh = 10 + v * (h - 16)
-                x = i * bw + 1
-                p.fillRect(QRectF(x, h - bh, bw - 2, bh), _c("#06050C"))
-                rows = int(bh / 7)
-                for r in range(rows):
-                    lit = r < rows * v + 1
-                    col = "#FF9F1C" if (i + r) % 5 else "#29D3FF"
-                    p.fillRect(QRectF(x + 2, h - 5 - r * 7, max(1, bw - 6), 3),
-                               _c(col, 210 if lit else int(25 + 120 * beat)))
-            p.setPen(QPen(_c("#9FB6FF", 70), 1))
-            for d in self.drops:
-                d[1] = (d[1] + 0.05 * d[2]) % 1.0
-                x, y = d[0] * w, d[1] * h
-                p.drawLine(QPointF(x, y), QPointF(x - 2, y + 9))
-            p.setPen(QPen(_c(C["Hot"], 160), 1))
-            p.drawLine(0, 0, w, 0)
+            g.setColorAt(0, _c("#0B1232", 215))
+            g.setColorAt(1, _c("#140F33", 215))
+            p.fillPath(path, g)
+            p.save()
+            p.setClipPath(path)
+            if beat > 0.05:                                      # a soft pulse of light on the beat
+                rg = QRadialGradient(w / 2, h, w * 0.7)
+                rg.setColorAt(0, _c(C["Glow"], int(70 * beat)))
+                rg.setColorAt(1, _c(C["Glow"], 0))
+                p.fillRect(self.rect(), rg)
+            p.setPen(Qt.NoPen)
+            for i, (sx, sy, sp) in enumerate(self.drops):        # slowly twinkling stars
+                a = 40 + 150 * (0.5 + 0.5 * math.sin(self.t / (14 * sp) + i * 1.7))
+                p.setBrush(_c("#FFFFFF", a))
+                p.drawEllipse(QPointF(sx * w, sy * h * 0.7), 0.9, 0.9)
+            pts = [QPointF((i + 0.5) * bw, h - 10 - v * (h - 26)) for i, v in enumerate(lv)]
+            edge = QPainterPath(QPointF(0, pts[0].y()))
+            for a0, a1 in zip(pts, pts[1:]):                      # smooth curve through the band levels
+                edge.quadTo(a0, QPointF((a0.x() + a1.x()) / 2, (a0.y() + a1.y()) / 2))
+            edge.lineTo(QPointF(w, pts[-1].y()))
+            wave = QPainterPath(edge)
+            wave.lineTo(QPointF(w, h))
+            wave.lineTo(QPointF(0, h))
+            wave.closeSubpath()
+            fill = QLinearGradient(0, 0, w, 0)
+            fill.setColorAt(0, _c("#7CE3F2", 150))
+            fill.setColorAt(0.5, _c("#9C8CFF", 150))
+            fill.setColorAt(1, _c("#FF9BE0", 150))
+            p.fillPath(wave, fill)
+            fade = QLinearGradient(0, h * 0.3, 0, h)
+            fade.setColorAt(0, _c("#0B1232", 0))
+            fade.setColorAt(1, _c("#0B1232", 200))
+            p.fillPath(wave, fade)
+            p.setBrush(Qt.NoBrush)
+            for pw, a in ((6, 40), (2, 220)):
+                p.setPen(QPen(_c("#CFF8FF", a), pw))
+                p.drawPath(edge)
+            p.restore()
+            p.setPen(QPen(_c(C["Border"]), 1))
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(path)
 
         elif name == "y2k":
             path = QPainterPath()

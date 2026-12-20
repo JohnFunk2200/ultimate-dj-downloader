@@ -1,0 +1,124 @@
+"""Soulseek through sockseek (github.com/fiso64/sockseek): one run for a whole list of songs.
+
+The app writes the songs that still need a file to a small CSV (artist, title, album, length) and runs sockseek
+once for all of them: one Soulseek login, searches spaced out the way the network likes (sockseek's default of
+34 searches per 220 s avoids the server's 30-minute bans). Files land in a temporary folder named by CSV row
+("2.flac", "3.mp3"...), so every file maps back to its song; the app then moves, renames and tags them.
+
+sockseek prints one JSON line per event with --progress-json; the ones used here:
+  {"type": "search_start",   "data": {"artist", "title"}}
+  {"type": "download_start", "data": {"artist", "title", "username", "filename", "size", "extension"}}
+  {"type": "track_state",    "data": {"artist", "title", "lifecycleState": "Terminal",
+                                      "terminalOutcome": "Succeeded" | "Failed" | ..., "failureReason",
+                                      "downloadPath", "bitRate", "extension", "username"}}
+"""
+
+import csv
+import json
+import os
+import re
+from pathlib import Path
+
+from .paths import CONFIG_DIR
+from .services import to_float
+
+CONF = CONFIG_DIR / "sockseek.conf"
+
+QUALITY = {
+    "FLAC first, then MP3 320  (recommended)": ["--pref-format", "flac,mp3", "--pref-min-bitrate", "320",
+                                                "--min-bitrate", "192"],
+    "MP3 320 first  (smaller files)": ["--pref-format", "mp3", "--pref-min-bitrate", "320", "--min-bitrate", "192"],
+    "FLAC only": ["--format", "flac"],
+    "Whatever is there  (fastest)": ["--pref-format", "flac,mp3"],
+}
+
+
+def has_login(prefs) -> bool:
+    return bool(prefs.get("SlskUser")) and bool(prefs.get("SlskPass"))
+
+
+def write_config(user: str, password: str) -> Path:
+    """Login for sockseek, readable only by this user (never put on the command line, where other
+    programs could see it)."""
+    CONF.parent.mkdir(parents=True, exist_ok=True)
+    text = f"username = {user}\npassword = {password}\n"
+    fd = os.open(str(CONF), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    try:
+        os.chmod(CONF, 0o600)
+    except OSError:
+        pass
+    return CONF
+
+
+def clean_title(title: str) -> str:
+    """'Song - Remastered 2011' -> 'Song' (Soulseek file names rarely carry those parts)."""
+    t = re.sub(r"\s+-\s+.*\b(remaster(ed)?|mono|stereo|single version|radio edit)\b.*$", "", title or "", flags=re.I)
+    return t.strip() or (title or "").strip()
+
+
+def first_artists(artist: str) -> str:
+    """Only the main artist: Soulseek folder and file names rarely list the featured ones."""
+    return re.split(r",\s*|\s+&\s+|\s+(?:feat\.?|ft\.?|featuring|x|vs\.?)\s+", (artist or "").strip(), flags=re.I)[0].strip()
+
+
+def write_list(tracks, path) -> dict:
+    """CSV for sockseek. Returns {row number: track}; row 1 is the header, so songs start at 2."""
+    rows = {}
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["Artist", "Title", "Album", "Length"])
+        for i, tr in enumerate(tracks):
+            d = to_float(tr.dur)
+            w.writerow([first_artists(tr.artist), clean_title(tr.title), tr.album or "", str(round(d)) if d > 0 else ""])
+            rows[i + 2] = tr
+    return rows
+
+
+def args(list_csv, out_dir, quality, port=0) -> list:
+    a = [str(list_csv), "--input-type", "csv", "--config", str(CONF), "-o", str(out_dir),
+         "--name-format", "{row}", "--no-write-index", "--no-skip-existing", "--progress-json", "--no-progress",
+         "--remove-ft", "--length-tol", "5", "--pref-length-tol", "2"]
+    a += list(quality or QUALITY["FLAC first, then MP3 320  (recommended)"])
+    if port:
+        a += ["--listen-port", str(int(port))]
+    return a
+
+
+def parse(line: str):
+    """(type, data) for a JSON event line, else None."""
+    s = line.strip()
+    if not s.startswith("{"):
+        return None
+    try:
+        ev = json.loads(s)
+    except ValueError:
+        return None
+    if not isinstance(ev, dict) or "type" not in ev:
+        return None
+    return ev["type"], ev.get("data") or {}
+
+
+def row_of(download_path: str):
+    """'/x/.soulseek-1a2b/7.flac' -> 7"""
+    stem = Path(download_path or "").stem
+    return int(stem) if stem.isdigit() else None
+
+
+def key(artist, title) -> str:
+    """Loose match key for sockseek's events (it strips "feat." parts from titles before searching)."""
+    t = re.sub(r"\((feat|ft|with)[^)]*\)|\[(feat|ft)[^\]]*\]|\s(feat|ft)\.?\s.*$", "", clean_title(title), flags=re.I)
+    return re.sub(r"[^a-z0-9]+", " ", f"{first_artists(artist)} {t}".lower()).strip()
+
+
+def describe(data) -> str:
+    """'FLAC from someuser' / 'MP3 320 kbps from someuser'"""
+    ext = (data.get("extension") or "").lstrip(".").upper()
+    br = data.get("bitRate") or 0
+    q = ext if ext in ("FLAC", "WAV", "AIFF", "AIF", "ALAC") or not br else f"{ext} {br} kbps"
+    user = data.get("username") or ""
+    return f"{q} from {user}" if user else q
+
+
+LOGIN_WORDS = re.compile(r"login|log in|logged|credential|password|connect|timed? ?out|banned", re.I)

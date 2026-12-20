@@ -17,18 +17,18 @@ from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QMainWindow,
                                QMenu, QStackedWidget, QVBoxLayout, QWidget)
 
-from . import APP_REPO, APP_TITLE, __version__, net, tidal_api, tools
+from . import APP_REPO, APP_TITLE, __version__, net, soulseek, tidal_api, tools
 from .music import Music, Player, bundled_track
-from .dialogs import PRINT_FMT, SearchDialog, ToolsDialog, ask_link
-from .options import (AUDIO_EXT, AUDIO_FORMATS, AUDIO_QUALITIES, BROWSERS, CODECS, CONTAINERS, LOSSLESS_AUDIO,
+from .dialogs import PRINT_FMT, SearchDialog, SoulseekDialog, ToolsDialog, ask_link
+from .options import (AUDIO_FORMATS, AUDIO_QUALITIES, BROWSERS, CODECS, CONTAINERS, LOSSLESS_AUDIO,
                       MATCH_SOURCES, VIDEO_QUALITIES)
 from .paths import CONFIG_DIR, IS_WIN, LOG_DIR, SETTINGS_FILE, TEMP_DIR, downloads_dir
 from .runner import Runner, in_thread
-from .services import (Obj, cover_url, dur_filter_args, fmt_diff, fmt_dur, fmt_quality, fmt_vcodec, meta_value,
+from .services import (Obj, cover_url, cut_args, cut_range, dur_filter_args, fmt_diff, fmt_dur, fmt_quality, fmt_vcodec, meta_value,
                        extract_links, read_playlist_file, safe_name, search_args, search_query, site_of, song_name,
                        save_spotify_cache, spotify_tracks, tidal_tracks, to_float)
 from .backdrop import Backdrop, Visualizer
-from .theme import C, T, app_icon, hacker, theme_name
+from .theme import T, app_icon, hacker, light, theme_name
 from .widgets import (ElidedLabel, LogView, Logo, Marquee, NavItem, Scanlines, SpeakerButton, Table, button, card,
                       check, combo,
                       field, hbox, label, line_color, line_edit, progress, set_kind, set_progress, set_status,
@@ -42,6 +42,8 @@ SONG_STATES = {
     "done": ("Downloaded", "Success"), "failed": ("Download failed", "Danger"), "available": ("Available", "Text"),
     "original": ("Original file", "Success"), "freedl": ("Free DL - log in for original", "Warn"),
     "locked": ("Locked (DRM)", "Danger"), "unavailable": ("Not available", "Danger"),
+    "owned": ("Already in your library", "Sub"), "done-check": ("Downloaded - check quality", "Warn"),
+    "done-fake": ("Downloaded - fake quality", "Danger"),
 }
 LOCKED_STATES = {"found": ("Locked -> YouTube Music", "Success"), "found-yt": ("Locked -> YouTube (check it)", "Warn"),
                  "missing": ("Locked - not found", "Danger")}
@@ -72,7 +74,8 @@ class SitePage(QWidget):
         # option widgets (None when a page doesn't have them)
         for n in ("check", "quality", "view_songs", "view_log", "btn_search", "btn_paste", "btn_skip", "list",
                   "mode_video", "mode_audio", "pl", "items", "vq", "cont", "codec", "afmt", "aq", "cookies", "folder",
-                  "number", "skip", "thumb", "meta", "chap", "subs", "sponsor", "fallback", "source"):
+                  "number", "skip", "thumb", "meta", "chap", "subs", "sponsor", "fallback", "source", "slsk_q",
+                  "slsk_row", "cut_from", "cut_to"):
             setattr(self, n, None)
         self.mode, self.songs, self.songs_url, self.songs_name, self.unread = "video", None, "", "", 0
 
@@ -265,6 +268,15 @@ def build_youtube(win):
     c.fields.addWidget(c.f_codec, 2, 0)
     c.cookies = combo(BROWSERS)
     c.fields.addWidget(field("Browser login  (private / age-restricted / members-only)", c.cookies), 2, 1)
+    c.cut_from, c.cut_to = line_edit("", "start  e.g. 1:02:30"), line_edit("", "end  e.g. 1:10:00")
+    for e in (c.cut_from, c.cut_to):
+        e.setMaximumWidth(170)
+        e.setToolTip("Download only this part of the video. Leave start empty to begin at 0:00, end empty to go "
+                     "to the end. Formats: 90, 1:30, 1:02:30 or 1h2m30s. Cut to the exact second (a bit slower).")
+    c.cut_clear = button("Clear", "ghost", h=28)
+    c.cut_clear.clicked.connect(lambda: (c.cut_from.clear(), c.cut_to.clear()))
+    c.fields.addWidget(field("Only a part  (optional - cut a long video or mix)",
+                             hbox(c.cut_from, label("to", "small"), c.cut_to, c.cut_clear, "stretch")), 3, 0, 1, 2)
     c.add_checks([("folder", "Playlist folder", True), ("number", "Number the files", False),
                   ("skip", "Skip downloaded ones", False), ("thumb", "Embed cover art", True),
                   ("meta", "Embed tags", True), ("chap", "Embed chapters", False),
@@ -308,8 +320,20 @@ def build_match(win, key, title, subtitle, placeholder, note):
     c.fields.addWidget(field("Find the songs on", c.source), 1, 0)
     c.cookies = combo(BROWSERS)
     c.fields.addWidget(field("YouTube login  (Premium = 256 kbps audio)", c.cookies), 1, 1)
+    c.slsk_q = combo(soulseek.QUALITY)
+    c.slsk_q.setToolTip("Which files to prefer on Soulseek. Soulseek files keep their own format (FLAC / MP3) unless "
+                        "you chose AIFF above. Every file gets a real-quality check after download.")
+    c.slsk_login = button("Soulseek login...", "ghost", w=150, h=30)
+    c.slsk_login.clicked.connect(lambda: win.soulseek_login())
+    c.slsk_row = field("Soulseek: prefer", hbox(c.slsk_q, c.slsk_login))
+    c.fields.addWidget(c.slsk_row, 2, 0, 1, 2)
+    c.source.currentIndexChanged.connect(lambda *_: c.slsk_row.setVisible("slsk" in (val(c.source, MATCH_SOURCES) or [])))
+    c.slsk_row.setVisible(False)
     c.add_checks([("folder", "Album / playlist folder", True), ("number", "Number the files", False),
-                  ("skip", "Skip existing files", True), ("thumb", "Embed cover art", True), ("meta", "Embed tags", True)])
+                  ("skip", "Skip songs I already have", True), ("thumb", "Embed cover art", True),
+                  ("meta", "Embed tags", True)])
+    c.skip.setToolTip("Skips a song when it is already in the save folder - or anywhere in your Library "
+                      "(the folders on the Library page), matched by artist and title.")
     c.checks.addWidget(label(note, "small", wrap=True), 1, 1, 1, 3)
     return c
 
@@ -335,7 +359,7 @@ class MainWindow(QMainWindow):
         self.current_page = "yt"
         self.job_ctx = None            # the page (or Convert) whose job is running
         self.job_queue = deque()       # (page, start function, what) waiting for their turn
-        self.prefs = {"PlayerVolume": 0.8, "LibraryFolders": [], "Rbxport": "", "RenamePattern": "", "RekordboxXml": "", "Theme": "hacker", "Music": True, "Volume": 0.35, "MusicFile": "", "Intro": True}
+        self.prefs = {"PlayerVolume": 0.8, "LibraryFolders": [], "Rbxport": "", "RenamePattern": "", "RekordboxXml": "", "Theme": "space", "Music": True, "Volume": 0.35, "MusicFile": "", "Intro": True}
         self.music = Music()
         self.player = Player()
 
@@ -355,8 +379,8 @@ class MainWindow(QMainWindow):
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(0)
         top.addWidget(self.ticker, 1)
-        self.btn_look = button("\u25d1  LOOK", "ghost", h=28)
-        self.btn_look.setToolTip("Change the look: Hacker, Blade Runner, Y2K webcore or Classic")
+        self.btn_look = button("\u2600  LIGHT" if not light() else "\u263e  DARK", "ghost", h=28)
+        self.btn_look.setToolTip("Switch between the dark Space look and the light Y2K look (the app restarts)")
         self.btn_look.clicked.connect(self.choose_theme)
         top.addWidget(self.btn_look)
         top.addWidget(self.speaker)
@@ -373,12 +397,12 @@ class MainWindow(QMainWindow):
         self.yt = build_youtube(self)
         self.sc = build_soundcloud(self)
         self.sp = build_match(self, "sp", "Spotify", "Songs, albums and playlists from Spotify - each song is found on "
-                              "YouTube Music and tagged with the Spotify info.",
+                              "YouTube Music or Soulseek and tagged with the Spotify info.",
                               "Paste or drop Spotify links (track, album, playlist) - or open a playlist file",
                               "Check previews every song first. Over 100 songs in a playlist? Copy all songs in the "
                               "Spotify app (Ctrl+A, Ctrl+C) and Paste, or open an exportify.net file.")
         self.td = build_match(self, "td", "Tidal", "Tracks, albums and playlists from TIDAL - each song is found on "
-                              "YouTube Music and tagged with the TIDAL info.",
+                              "YouTube Music or Soulseek and tagged with the TIDAL info.",
                               "Paste or drop TIDAL links (track, album, playlist) - or open a playlist file",
                               "Check previews every song first; missing ones can be fixed with Search or Paste link. "
                               + ("Whole playlists and albums, any length." if tidal_api.available()
@@ -419,17 +443,11 @@ class MainWindow(QMainWindow):
         v = QVBoxLayout(side)
         v.setContentsMargins(12, 20, 12, 14)
         v.setSpacing(4)
-        brand = {"hacker": ("ULTIMATE", "DJ DOWNLOADER"), "bladerunner": ("ULTIMATE", "DJ DOWNLOADER"),
-                 "y2k": ("ultimate", "~*dj downloader*~"), "classic": ("Ultimate DJ", "Downloader")}[theme_name()]
+        brand = {"y2k": ("ultimate", "~*dj downloader*~")}.get(theme_name(), ("ULTIMATE", "DJ DOWNLOADER"))
         v.addLayout(hbox(6, Logo(30), 6, label(brand[0], "brand"), "stretch"))
         sub = label(brand[1], "brand2")
         sub.setContentsMargins(6, 2, 0, 0)
         v.addWidget(sub)
-        if theme_name() == "bladerunner":
-            kata = label("2049 // \u6771\u4eac\u30cd\u30aa\u30f3", "small")
-            kata.setContentsMargins(6, 0, 0, 0)
-            kata.setStyleSheet(f"color: {C['Glow']}; font-size: 10px;")
-            v.addWidget(kata)
         v.addSpacing(18)
         self.nav = {}
 
@@ -680,10 +698,9 @@ class MainWindow(QMainWindow):
         self.start_music()
 
     def choose_theme(self):
-        from .dialogs import ThemeDialog
-        d = ThemeDialog(self, self.prefs["Theme"])
-        if d.exec() and d.choice and d.choice != self.prefs["Theme"]:
-            self.set_theme(d.choice)
+        """The LIGHT / DARK button: Y2K <-> Space."""
+        from .theme import other_theme
+        self.set_theme(other_theme(theme_name()))
 
     def set_theme(self, key):
         """Saves the new look and restarts the app with it (only when nothing is running)."""
@@ -1068,6 +1085,16 @@ class MainWindow(QMainWindow):
                 tpl = "%(playlist_index&{} - |)s" + tpl
             if c.folder.isChecked():
                 tpl = "%(playlist_title,playlist|.)s/" + tpl
+        if c.key == "yt":
+            try:
+                cut, suffix = cut_args(cut_range(c.cut_from.text(), c.cut_to.text()))
+            except ValueError as e:
+                set_status(c.status, str(e), "warn")
+                c.cut_from.setFocus()
+                return None
+            if cut:
+                a += cut
+                tpl = tpl.replace("%(title)s.%(ext)s", "%(title)s" + suffix.replace("%", "%%") + ".%(ext)s")
         a += ["-o", tpl]
         a += self.tag_args(c, is_audio)
         if c.key == "yt":
@@ -1621,11 +1648,252 @@ class MainWindow(QMainWindow):
         self.mt = Obj(ctx=c, queue=deque(tracks), total=len(tracks), index=0, ok=0, skipped=0, missing=[], failed=[], files=[],
                       stages=stages, number=number, pad=self.get_pad(tracks), cur=None)
         self.set_busy(True)
+        self._owned = None
+        for t in tracks:
+            t.slsk = None
         c.log.add("")
+        if stages and stages[0] == "slsk":
+            self.start_slsk_pass(c, tracks, list(stages[1:]))
+            return
         to_find = sum(1 for t in tracks if not t.url)
         if to_find:
             c.log.add(f"> Finding {to_find} song(s) on {'YouTube Music' if stages[0] == 'ytm' else 'YouTube'}...", "Accent")
         self.start_next_match()
+
+    # ------------------------------------------------------------ Soulseek pass: all songs in one sockseek run
+    def soulseek_login(self):
+        if SoulseekDialog(self, self.prefs).exec():
+            self.save_settings()
+            return True
+        return False
+
+    def start_slsk_pass(self, c, tracks, rest):
+        """Soulseek first for every song that still needs a file; what isn't found goes on to `rest`
+        (YouTube Music / YouTube) or is reported as not found."""
+        m = self.mt
+        cands = []
+        for tr in tracks:
+            if tr.status == "skip" or (tr.url and tr.status == "manual"):
+                continue                      # unticked, or a link you picked yourself
+            tr.file = self.match_file(m, tr)
+            if c.skip.isChecked() and (self.match_exists(m, tr) or self.match_owned(tr)):
+                continue                      # the normal loop reports these as "already there"
+            cands.append(tr)
+        if not cands:
+            m.stages = rest
+            self.start_next_match()
+            return
+        if not soulseek.has_login(self.prefs):
+            c.log.add("> Soulseek needs a login (user name + password)...", "Accent")
+            if not self.soulseek_login():
+                self.set_busy(False)
+                self.file_log = None
+                set_status(c.status, "Soulseek needs a login - click Soulseek login..., or pick YouTube Music under "
+                                     "'Find the songs on'", "warn")
+                c.log.add("    no login - nothing downloaded", "Warn")
+                return
+        if not tools.find("sockseek"):
+            c.log.add("> Getting the Soulseek helper (sockseek, about 45 MB, only this once)...", "Accent")
+
+            def prog(x):
+                what, d, t = x
+                set_status(c.status, f"Downloading the Soulseek helper  {d / 1048576:.0f} of {t / 1048576:.0f} MB"
+                           if t else "Setting up the Soulseek helper...")
+                if t:
+                    set_progress(c.bar, d / t * 100)
+
+            def done(res, err):
+                if self.cancelled:
+                    self.complete_matching()
+                elif err:
+                    c.log.add(f"    could not get sockseek: {err}", "Danger")
+                    self._slsk_skip(c, cands, rest, "the Soulseek helper could not be installed")
+                else:
+                    c.log.add(f"    sockseek {res} ready", "Success")
+                    self.refresh_tool_label()
+                    self._slsk_run(c, cands, rest)
+            in_thread(lambda rep: tools.install_sockseek(lambda w, d, t: rep((w, d, t))), done, prog)
+            return
+        self._slsk_run(c, cands, rest)
+
+    def _slsk_skip(self, c, cands, rest, why):
+        m = self.mt
+        if rest:
+            c.log.add(f"> Soulseek skipped ({why}) - using {'YouTube Music' if rest[0] == 'ytm' else 'YouTube'} instead",
+                      "Warn")
+        else:
+            for tr in cands:
+                tr.slsk, tr.status = "missing", "missing"
+                m.missing.append(tr.file.name)
+                self.update_song_row(tr)
+        m.stages = rest
+        self.start_next_match()
+
+    def _slsk_run(self, c, cands, rest):
+        try:
+            soulseek.write_config(self.prefs["SlskUser"], self.prefs["SlskPass"])
+            inc = Path(self.run.dir) / f".soulseek-{uuid.uuid4().hex[:8]}"
+            inc.mkdir(parents=True, exist_ok=True)
+            rows = soulseek.write_list(cands, inc / "songs.csv")
+        except OSError as e:
+            self._slsk_skip(c, cands, rest, f"could not write its files: {e}")
+            return
+        st = Obj(dir=inc, rows=rows, rest=rest, cands=cands, ok={}, done=0, total=len(cands), by_key={}, errors=[],
+                 events=0)
+        for tr in cands:
+            st.by_key.setdefault(soulseek.key(tr.artist, tr.title), []).append(tr)
+            tr.status = "checking"
+            self.update_song_row(tr)
+        pref = c.slsk_q.currentText().split("  (")[0]
+        c.log.add(f"> Looking for {len(cands)} song(s) on Soulseek - {pref}...", "Accent")
+        c.log.add("    searches are spaced out so Soulseek doesn't ban the account - long lists take a while", "Muted")
+        set_status(c.status, f"Soulseek: searching {len(cands)} song(s)...")
+        set_progress(c.bar, 0)
+        a = soulseek.args(inc / "songs.csv", inc, val(c.slsk_q, soulseek.QUALITY), self.prefs.get("SlskPort") or 0)
+        self.start_tool(tools.find("sockseek"), a, self._slsk_line, self._slsk_exit, st)
+
+    @staticmethod
+    def _slsk_find(st, d):
+        for tr in st.by_key.get(soulseek.key(d.get("artist"), d.get("title")), []):
+            if tr.slsk != "done":
+                return tr
+        return None
+
+    def _slsk_line(self, line, src, st):
+        c = self.mt.ctx
+        ev = soulseek.parse(line)
+        if not ev:
+            t = line.strip()
+            if not t:
+                return
+            if ("Error" in t or "error" in t or soulseek.LOGIN_WORDS.search(t)) and "No Soulseek file results" not in t \
+                    and "child jobs" not in t:
+                st.errors = (st.errors + [t])[-6:]
+                if st.events:
+                    c.log.add(f"    {t}", "Warn")
+            elif t.startswith("[cli] Completed"):
+                c.log.add(f"    {t[6:]}", "Muted")
+            return
+        typ, d = ev
+        st.events += 1
+        if typ == "download_start":
+            tr = self._slsk_find(st, d)
+            if tr:
+                tr.status = "downloading"
+                self.update_song_row(tr)
+        elif typ == "track_state" and d.get("lifecycleState") == "Terminal":
+            st.done += 1
+            set_progress(c.bar, st.done / max(1, st.total) * 100)
+            ok = d.get("terminalOutcome") == "Succeeded" and d.get("downloadPath")
+            row = soulseek.row_of(d.get("downloadPath")) if ok else None
+            tr = st.rows.get(row) if row else self._slsk_find(st, d)
+            if ok and tr:
+                st.ok[row] = d
+                c.log.add(f"    found: {tr.file.name}  -  {soulseek.describe(d)}", "Success")
+            elif tr:
+                tr.status = "pending"
+                self.update_song_row(tr)
+                why = re.sub(r"(?<!^)([A-Z])", r" \1", d.get("failureReason") or "").lower() or "not found"
+                c.log.add(f"    not on Soulseek: {tr.file.name}  ({why})", "Muted")
+            set_status(c.status, f"Soulseek: {st.done} of {st.total} looked up, {len(st.ok)} found")
+
+    def _slsk_exit(self, code, st):
+        import shutil
+        m = self.mt
+        c = m.ctx
+        if self.cancelled:
+            shutil.rmtree(st.dir, ignore_errors=True)
+            for tr in st.cands:
+                if tr.status in ("checking", "downloading"):
+                    tr.status = "pending"
+                    self.update_song_row(tr)
+            self.complete_matching()
+            return
+        if not st.events:                    # it never got going: login, network or a ban
+            shutil.rmtree(st.dir, ignore_errors=True)
+            why = st.errors[-1] if st.errors else f"sockseek stopped (code {code})"
+            c.log.add(f"    Soulseek did not work: {why}", "Danger")
+            c.log.add("    Check the login (Soulseek login...) and your internet / VPN. Too many searches get an "
+                      "account banned for 30 minutes - then try again later.", "Warn")
+            for tr in st.cands:
+                tr.status = "pending"
+                self.update_song_row(tr)
+            self._slsk_skip(c, st.cands, st.rest, "it could not log in")
+            return
+        meta, thumb, ffmpeg, run_dir = c.meta.isChecked(), c.thumb.isChecked(), self.ffmpeg, self.run.dir
+        items = [(st.rows[r], d) for r, d in sorted(st.ok.items())]
+
+        def work(report):
+            import os
+            from . import quality
+            from .library import fetch_bytes, write_cover, write_tags
+            out = []
+            for i, (tr, d) in enumerate(items, 1):
+                report(i)
+                src = Path(d["downloadPath"])
+                if not src.exists():
+                    continue
+                dest_dir = Path(run_dir) / tr.file.sub
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                dest = dest_dir / (tr.file.name + src.suffix.lower())
+                os.replace(src, dest)
+                notes = []
+                if meta:
+                    tags = {"title": tr.title or "", "artist": tr.artist or "", "album": tr.album or ""}
+                    if m.number and tr.num:
+                        tags["track"] = str(tr.num)
+                    try:
+                        write_tags(dest, tags)
+                    except Exception:  # noqa: BLE001 - odd file: keep its own tags
+                        notes.append("tags not written")
+                if thumb:
+                    try:
+                        cov = cover_url(tr)
+                        if cov:
+                            write_cover(dest, fetch_bytes(cov))
+                    except Exception:  # noqa: BLE001
+                        notes.append("cover not added")
+                try:
+                    q = quality.check_file(dest, ffmpeg, to_float(tr.dur), d.get("bitRate") or 0)
+                except Exception as e:  # noqa: BLE001
+                    q = ("ok", f"not checked ({str(e)[:80]})", None)
+                out.append((tr, str(dest), q, d, notes))
+            return out
+
+        def done(res, err):
+            shutil.rmtree(st.dir, ignore_errors=True)
+            if err:
+                c.log.add(f"    could not finish the Soulseek files: {err}", "Danger")
+            res = res or []
+            doubtful = 0
+            for tr, path, (kind, text, _), d, notes in res:
+                tr.slsk, tr.got, tr.path = "done", True, path
+                tr.status = {"ok": "done", "suspect": "done-check", "fake": "done-fake"}.get(kind, "done")
+                tr.src_q = soulseek.describe(d).split(" from ")[0]
+                tr.match_title = "Soulseek"
+                m.ok += 1
+                m.files.append(path)
+                self.update_song_row(tr)
+                extra = f"  ({', '.join(notes)})" if notes else ""
+                c.log.add(f"    {tr.file.name}: {text}{extra}", {"suspect": "Warn", "fake": "Danger"}.get(kind, "Muted"))
+                doubtful += kind != "ok"
+            left = [tr for tr in st.cands if tr.slsk != "done"]
+            c.log.add(f"> Soulseek: {len(res)} of {len(st.cands)} song(s) downloaded"
+                      + (f" - {doubtful} with doubtful quality, see above" if doubtful else ""),
+                      "Success" if res and not doubtful else "Warn")
+            if left and st.rest:
+                c.log.add(f"> {len(left)} song(s) not on Soulseek - trying "
+                          f"{'YouTube Music' if st.rest[0] == 'ytm' else 'YouTube'}...", "Accent")
+            elif left:
+                for tr in left:
+                    tr.slsk, tr.status = "missing", "missing"
+                    m.missing.append(tr.file.name)
+                    self.update_song_row(tr)
+            m.stages = st.rest
+            self.start_next_match()
+
+        set_status(c.status, "Soulseek: tagging and checking the files...")
+        in_thread(work, done, lambda i: set_status(c.status, f"Soulseek: tagging and checking file {i} of {len(items)}..."))
 
     def match_file(self, m, tr):
         name = song_name(tr)
@@ -1635,10 +1903,26 @@ class MainWindow(QMainWindow):
         return Obj(name=safe_name(name), sub=sub)
 
     def match_exists(self, m, tr):
-        ext = AUDIO_EXT[val(m.ctx.afmt, AUDIO_FORMATS)]
+        """The song is already in the save folder under its name - in any audio format (a FLAC from Soulseek
+        counts when you now ask for MP3, and the other way round)."""
         base = Path(self.run.dir) / tr.file.sub / tr.file.name
-        exts = [ext] if ext else ["mp3", "m4a", "opus", "ogg", "flac", "wav", "webm"]
+        exts = ["mp3", "m4a", "opus", "ogg", "flac", "wav", "aiff", "aif", "webm"]
         return any(Path(f"{base}.{x}").exists() for x in exts)
+
+    def match_owned(self, tr):
+        """The song is somewhere in the Library (same artist + title), going by the Library page's last scan."""
+        if self._owned is None:
+            from .library import Library, norm_key
+            try:
+                self._owned = {norm_key(t) for t in Library().tracks.values()}
+            except Exception:  # noqa: BLE001 - no library yet
+                self._owned = set()
+        if not self._owned or not tr.title:
+            return False
+        from .library import norm_key
+        main = soulseek.first_artists(tr.artist)
+        keys = {norm_key({"artist": a, "title": tr.title, "path": ""}) for a in {tr.artist or "", main} if a}
+        return bool(keys & self._owned)
 
     def find_song_file(self, tr):
         if tr.path and Path(tr.path).exists():
@@ -1667,10 +1951,15 @@ class MainWindow(QMainWindow):
                     return
                 tr = m.queue.popleft()
                 m.index += 1
-                if tr.status == "skip":
+                if tr.status == "skip" or tr.slsk in ("done", "missing"):
                     continue
                 tr.stage, tr.got, tr.video, tr.path = 0, False, "", None
                 tr.stages = self.stages_for(tr, m.stages)
+                if not tr.url and not tr.stages:       # nothing left to search (Soulseek only)
+                    tr.status = "missing"
+                    m.missing.append(song_name(tr))
+                    self.update_song_row(tr)
+                    continue
                 tr.file = self.match_file(m, tr)
                 c.log.add(f"[{m.index}/{m.total}] {tr.file.name}", "Text")
                 if c.skip.isChecked() and self.match_exists(m, tr):
@@ -1678,6 +1967,12 @@ class MainWindow(QMainWindow):
                     tr.status = "exists"
                     self.update_song_row(tr)
                     c.log.add("    already in the folder - skipped", "Muted")
+                    continue
+                if c.skip.isChecked() and self.match_owned(tr):
+                    m.skipped += 1
+                    tr.status = "owned"
+                    self.update_song_row(tr)
+                    c.log.add("    already in your library - skipped", "Muted")
                     continue
                 break
             m.cur = tr
@@ -2367,7 +2662,7 @@ class MainWindow(QMainWindow):
             for f, attr in (("VQ", "vq"), ("Cont", "cont"), ("Codec", "codec"), ("AFmt", "afmt"), ("AQ", "aq"),
                             ("Cookies", "cookies"), ("Source", "source"), ("Folder", "folder"), ("Number", "number"),
                             ("Skip", "skip"), ("Thumb", "thumb"), ("Meta", "meta"), ("Chap", "chap"), ("Subs", "subs"),
-                            ("Sponsor", "sponsor"), ("Fallback", "fallback"), ("Dir", "dir")):
+                            ("Sponsor", "sponsor"), ("Fallback", "fallback"), ("Dir", "dir"), ("SlskQ", "slsk_q")):
                 w = getattr(c, attr)
                 if w is not None:
                     p[f"{k}.{f}"] = w
@@ -2487,7 +2782,7 @@ class MainWindow(QMainWindow):
                  "untick songs you don't want before you hit Download",
                  "TIDAL: whole playlists" if tidal_api.available() else "TIDAL: public mode",
                  "Spotify over 100 songs? select all in the Spotify app, copy, paste here"]
-        self.ticker.set_text("   ///   ".join(parts))
+        self.ticker.set_text(("   \u2726   " if theme_name() == "space" else "   ///   ").join(parts))
 
     def closeEvent(self, e):
         self.player.stop()

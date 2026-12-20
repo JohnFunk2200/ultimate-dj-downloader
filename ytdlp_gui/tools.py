@@ -76,9 +76,14 @@ def _ytdlp_exe(folder: Path) -> Path:
     return folder / ("yt-dlp.exe" if IS_WIN else ("yt-dlp_macos" if IS_MAC else "yt-dlp_linux"))
 
 
+SOCKSEEK_DIR = TOOLS_DIR / "sockseek"  # Soulseek downloader (github.com/fiso64/sockseek), only fetched when used
+
+
 def managed(name: str) -> Path:
     if name in ("ffmpeg", "ffprobe"):
         return FFMPEG_DIR / (name + EXE)
+    if name == "sockseek":
+        return SOCKSEEK_DIR / ("sockseek" + EXE)
     if name == "yt-dlp":
         return _ytdlp_exe(YTDLP_DIR)
     return TOOLS_DIR / (name + EXE)
@@ -117,6 +122,8 @@ def version(name: str) -> str:
     parts = first.split()
     if name in ("ffmpeg", "ffprobe") and len(parts) >= 3:
         return parts[2]
+    if name == "sockseek":
+        return first.strip()
     if name == "deno" and len(parts) >= 2:
         return parts[1]
     return first
@@ -352,7 +359,62 @@ def install_deno(progress=None) -> str:
     return version("deno")
 
 
-INSTALLERS = {"yt-dlp": install_ytdlp, "ffmpeg": install_ffmpeg, "deno": install_deno}
+# ---------------------------------------------------------------- sockseek (Soulseek), optional
+SOCKSEEK_API = "https://api.github.com/repos/fiso64/sockseek/releases/latest"
+
+
+def _sockseek_asset(tag: str) -> str:
+    ver = tag.lstrip("v")
+    if IS_WIN:
+        return f"sockseek_{ver}_win-x64.zip"           # also runs on Windows on ARM (x64 emulation)
+    if IS_MAC:
+        return f"sockseek_{ver}_osx-{'arm64' if arch() == 'arm64' else 'x64'}.tar.gz"
+    return f"sockseek_{ver}_linux-{'arm' if arch() == 'arm64' else 'x64'}.tar.gz"
+
+
+def latest_sockseek() -> str:
+    return net.get_json(SOCKSEEK_API)["tag_name"]
+
+
+def _sign_for_mac(p: Path) -> None:
+    """Apple Silicon only runs signed programs. Builds made on Linux/Windows can lack even the free
+    'ad-hoc' signature, so add one when the program doesn't already pass the check."""
+    if IS_MAC:
+        rc, _ = run_quiet(["codesign", "-v", str(p)], 20)
+        if rc != 0:
+            run_quiet(["codesign", "--force", "--sign", "-", str(p)], 60)
+
+
+def install_sockseek(progress=None, tag: str = "") -> str:
+    """Download sockseek for this system, test it, then swap it in."""
+    TOOLS_DIR.mkdir(parents=True, exist_ok=True)
+    tag = tag or latest_sockseek()
+    asset = _sockseek_asset(tag)
+    apath = TOOLS_DIR / ("sockseek.download" + (".zip" if asset.endswith(".zip") else ".tar.gz"))
+    newdir = TOOLS_DIR / "sockseek.new"
+    shutil.rmtree(newdir, ignore_errors=True)
+    newdir.mkdir()
+    try:
+        net.download(f"https://github.com/fiso64/sockseek/releases/download/{tag}/{asset}", apath,
+                     (lambda d, t: progress("sockseek", d, t)) if progress else None)
+        if progress:
+            progress("Unpacking sockseek", 0, 0)
+        exe = newdir / ("sockseek" + EXE)
+        _extract(apath, {"sockseek" + EXE: exe})
+        _make_runnable(exe)
+        _sign_for_mac(exe)
+        rc, out = run_quiet([exe, "--version"], 120)
+        if rc != 0:
+            raise ToolError("The downloaded sockseek would not start.\n" + out[-300:])
+        shutil.rmtree(SOCKSEEK_DIR, ignore_errors=True)
+        os.replace(newdir, SOCKSEEK_DIR)
+    finally:
+        apath.unlink(missing_ok=True)
+        shutil.rmtree(newdir, ignore_errors=True)
+    return version("sockseek")
+
+
+INSTALLERS = {"yt-dlp": install_ytdlp, "ffmpeg": install_ffmpeg, "deno": install_deno, "sockseek": install_sockseek}
 
 
 def tool_env() -> dict:

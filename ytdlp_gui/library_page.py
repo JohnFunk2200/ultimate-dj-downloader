@@ -740,9 +740,52 @@ class LibraryPage(QWidget):
         m.addAction("Show in folder", self.show_in_folder)
         m.addAction("Find cover art online...", self.find_cover)
         m.addAction("Rename files from tags...", self.rename)
+        m.addAction("Check real quality (fake FLAC / 320?)", self.check_quality)
         m.addSeparator()
         m.addAction("Export to rekordbox...", self.export_rekordbox)
         m.exec(self.table.viewport().mapToGlobal(pos))
+
+    def check_quality(self):
+        """Spectrum check of the selected files: does a FLAC / 320 kbps file really have that quality?"""
+        from . import quality
+        tracks = list(self.sel or [])
+        if not tracks:
+            return
+        ff = self.win.ffmpeg
+
+        def work(report):
+            out = []
+            for i, t in enumerate(tracks, 1):
+                report(i)
+                try:
+                    kind, text, _ = quality.check_file(t["path"], ff, float(t.get("length") or 0),
+                                                       round((t.get("bitrate") or 0) / 1000))
+                except Exception as e:  # noqa: BLE001
+                    kind, text = "error", f"could not check: {str(e)[:100]}"
+                out.append((Path(t["path"]).name, kind, text))
+            return out
+
+        def done(res, err):
+            if err:
+                set_status(self.edit_status, f"Quality check failed: {err}", "error")
+                return
+            bad = [r for r in res if r[1] in ("fake", "suspect")]
+            set_status(self.edit_status, f"Checked {len(res)} file(s): {len(bad)} doubtful" if bad else
+                       f"Checked {len(res)} file(s): all look real", "warn" if bad else "success")
+            icon = {"ok": "OK", "suspect": "?", "fake": "FAKE", "error": "-"}
+            lines = [f"[{icon.get(k, k)}]  {name}\n        {text}" for name, k, text in res]
+            box = QMessageBox(self)
+            box.setWindowTitle("Real quality")
+            box.setText(f"{len(bad)} of {len(res)} file(s) look doubtful." if bad else
+                        f"All {len(res)} file(s) look like what they say.")
+            box.setInformativeText("Lossy files lose their highest frequencies at a fixed point - a FLAC or 320 kbps "
+                                   "file with that cut-off was made from a smaller file. Old or quiet recordings can "
+                                   "lack treble anyway, so treat this as a strong hint, not proof.")
+            box.setDetailedText("\n".join(lines))
+            box.exec()
+
+        set_status(self.edit_status, f"Checking {len(tracks)} file(s)...", "muted")
+        in_thread(work, done, lambda i: set_status(self.edit_status, f"Checking file {i} of {len(tracks)}...", "muted"))
 
     def show_in_folder(self):
         if self.sel:

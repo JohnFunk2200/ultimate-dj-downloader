@@ -1,9 +1,7 @@
 """Looks ("themes"): colors, fonts, shapes and the style sheet.
 
-  hacker       neon green on black, terminal fonts, square edges, scanlines
-  bladerunner  neo-noir: amber + pink neon over a rainy night city, Orbitron headings
-  y2k          Y2K webcore: pastel sky, glossy candy buttons, sparkles, pixel headings (light look)
-  classic      the original calm dark look
+  y2k    Y2K webcore: pastel sky, glossy candy buttons, sparkles, pixel headings (the light look)
+  space  calm deep-space nebula: soft glow, rounded glass panels (the dark look)
 
 Colors live in C (looked up by name everywhere, e.g. qc("Accent")); use_theme() swaps them before the UI is built.
 """
@@ -19,38 +17,6 @@ FONT_DIR = Path(__file__).resolve().parent / "assets" / "fonts"
 _SERVICES = {"YouTube": "#FF3B3B", "SoundCloud": "#FF6A1A", "Spotify": "#1ED760", "Tidal": "#33D6E0"}
 
 THEMES = {
-    "hacker": {
-        "label": "Hacker", "desc": "Neon green terminal on black. Scanlines, code wall, square everything.",
-        "fonts": ("VT323-Regular.ttf", "JetBrainsMono.ttf"), "fs": 12, "title_px": 34, "cap_px": 17, "badge_px": 24,
-        "radius": (0, 0, 0, 0), "buttons": "outline", "nav": "terminal", "scheme": "dark", "scanlines": True,
-        "colors": {
-            "Bg": "#05070A", "Side": "#020304", "Surface": "#090D10", "Border": "#173826",
-            "CardBg": "rgba(9, 13, 16, 0.92)", "SideBg": "rgba(2, 3, 4, 0.94)",
-            "Input": "#0B1214", "InputHover": "#10201A", "InputDown": "#173A28", "NavHover": "#08140E",
-            "Text": "#D8FFE6", "Sub": "#86CFA2", "Muted": "#4F8466", "LogText": "#9DE8B8",
-            "Disabled": "#0A100E", "DisabledText": "#3C5C4A", "CheckBorder": "#2F7A52",
-            "Accent": "#39FF88", "AccentHover": "#8CFFBC", "AccentDown": "#1FCB68", "OnAccent": "#001A0B",
-            "Success": "#A6FF4D", "Warn": "#FFC400", "Danger": "#FF3366",
-            "RowAlt": "rgba(20, 40, 30, 0.35)", "Hot": "#FF2BD6", "Glow": "#00E5FF",
-            "YouTube": "#FF2E4D", "SoundCloud": "#FF7A1A", "Spotify": "#1ED760", "Tidal": "#00E5FF",
-        },
-    },
-    "bladerunner": {
-        "label": "Blade Runner", "desc": "Neo-noir 2049: amber + pink neon over a rainy night skyline.",
-        "fonts": ("Orbitron.ttf", "ShareTechMono-Regular.ttf"), "fs": 13, "title_px": 24, "cap_px": 12, "badge_px": 17,
-        "radius": (3, 2, 2, 2), "buttons": "neon", "nav": "neon", "scheme": "dark", "scanlines": False,
-        "colors": {
-            "Bg": "#06070F", "Side": "#05060C", "Surface": "#0D1120", "Border": "#2B3352",
-            "CardBg": "rgba(10, 13, 26, 0.80)", "SideBg": "rgba(5, 6, 12, 0.86)",
-            "Input": "#0B0F1D", "InputHover": "#151B33", "InputDown": "#22213A", "NavHover": "#10142A",
-            "Text": "#F1E6D6", "Sub": "#A6AFC6", "Muted": "#69728C", "LogText": "#D9CDBA",
-            "Disabled": "#0D1020", "DisabledText": "#4C536B", "CheckBorder": "#4E5A82",
-            "Accent": "#FF9F1C", "AccentHover": "#FFBE5C", "AccentDown": "#E07F00", "OnAccent": "#1C0D00",
-            "Success": "#3AE0C8", "Warn": "#FFD166", "Danger": "#FF4D6D",
-            "RowAlt": "rgba(40, 46, 80, 0.30)", "Hot": "#FF3D8B", "Glow": "#29D3FF",
-            **_SERVICES,
-        },
-    },
     "y2k": {
         "label": "Y2K Webcore", "desc": "Pastel sky, glossy candy buttons, sparkles and pixel fonts. Very 2001.",
         "fonts": ("Silkscreen-Regular.ttf", "VarelaRound-Regular.ttf"), "fs": 13, "title_px": 22, "cap_px": 13,
@@ -68,32 +34,44 @@ THEMES = {
             "YouTube": "#FF2E4D", "SoundCloud": "#FF6A1A", "Spotify": "#12B24F", "Tidal": "#00A8D6",
         },
     },
-    "classic": {
-        "label": "Classic", "desc": "The calm original: soft dark grey, purple accents, rounded corners.",
-        "fonts": (None, None), "fs": 13, "title_px": 22, "cap_px": 11, "badge_px": 14,
-        "radius": (10, 6, 7, 4), "buttons": "flat", "nav": "classic", "scheme": "dark", "scanlines": False,
+    "space": {
+        "label": "Space", "desc": "Calm deep-space nebula, soft glow, rounded glass panels. For late-night digging.",
+        "fonts": ("Orbitron.ttf", "VarelaRound-Regular.ttf"), "fs": 13, "title_px": 19, "cap_px": 11, "badge_px": 15,
+        "radius": (16, 10, 12, 5), "buttons": "glass", "nav": "glow", "scheme": "dark", "scanlines": False,
         "colors": {
-            "Bg": "#14161B", "Side": "#0F1115", "Surface": "#1C1F26", "Border": "#2A2F39",
-            "CardBg": "#1C1F26", "SideBg": "#0F1115",
-            "Input": "#262A33", "InputHover": "#2F343E", "InputDown": "#3A404C", "NavHover": "#1A1D23",
-            "Text": "#ECEFF4", "Sub": "#B6BECA", "Muted": "#8E97A6", "LogText": "#AEB6C2",
-            "Disabled": "#23262D", "DisabledText": "#808898", "CheckBorder": "#5C6474",
-            "Accent": "#7C5CFF", "AccentHover": "#8E73FF", "AccentDown": "#6A4BEB", "OnAccent": "#FFFFFF",
-            "Success": "#3DD68C", "Warn": "#F5A524", "Danger": "#F2555A",
-            "RowAlt": "#20242B", "Hot": "#7C5CFF", "Glow": "#33D6E0",
+            "Bg": "#070B1E", "Side": "#060A1A", "Surface": "#111936", "Border": "#2A3568",
+            "CardBg": "rgba(12, 18, 44, 0.70)", "SideBg": "rgba(7, 11, 28, 0.74)",
+            "Input": "#0E1634", "InputHover": "#152049", "InputDown": "#1E2B5C", "NavHover": "rgba(130, 150, 255, 0.10)",
+            "Text": "#E8EDFF", "Sub": "#A9B5DE", "Muted": "#6F7BA6", "LogText": "#C3CEF2",
+            "Disabled": "#111833", "DisabledText": "#4F5A86", "CheckBorder": "#4C5C9C",
+            "Accent": "#7CE3F2", "AccentHover": "#A9EFFA", "AccentDown": "#4CC3D8", "OnAccent": "#061226",
+            "Success": "#7DF0C8", "Warn": "#FFD58A", "Danger": "#FF7A9C",
+            "RowAlt": "rgba(90, 110, 210, 0.10)", "Hot": "#B9A2FF", "Glow": "#FF9BE0",
             **_SERVICES,
         },
     },
 }
+
 for _t in THEMES.values():
     _t["colors"].setdefault("White", "#FFFFFF")
 
-C = dict(THEMES["hacker"]["colors"])
-T = dict(THEMES["hacker"], name="hacker")
+DEFAULT = "space"
+C = dict(THEMES[DEFAULT]["colors"])
+T = dict(THEMES[DEFAULT], name=DEFAULT)
+
+
+def normalize(name) -> str:
+    """Looks from older versions (Hacker, Blade Runner, Classic) map to the dark Space look."""
+    return name if name in THEMES else DEFAULT
+
+
+def other_theme(name) -> str:
+    """The light/dark toggle."""
+    return "space" if normalize(name) == "y2k" else "y2k"
 
 
 def use_theme(name: str) -> str:
-    name = name if name in THEMES else "hacker"
+    name = normalize(name)
     C.clear()
     C.update(THEMES[name]["colors"])
     T.clear()
@@ -106,7 +84,8 @@ def theme_name() -> str:
 
 
 def hacker() -> bool:
-    return T["name"] == "hacker"
+    """The old terminal look is gone; kept so older code paths read cleanly."""
+    return False
 
 
 def light() -> bool:
@@ -153,7 +132,7 @@ def title_family() -> str:
 
 
 def mono_family() -> str:
-    pref = "ShareTechMono-Regular.ttf" if T["name"] == "bladerunner" else "JetBrainsMono.ttf"
+    pref = "JetBrainsMono.ttf"
     if _loaded.get(pref):
         return _loaded[pref]
     if IS_WIN:
@@ -219,6 +198,20 @@ def _buttons(c, r):
     color: {c['OnAccent']}; border: 1px solid #FFC879; font-weight: 700; }}
 {pri_h} {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #FFC870, stop:1 #FF8126); color: {c['OnAccent']}; }}
 {pri_p} {{ background: {c['AccentDown']}; }}"""
+    if kind == "glass":
+        return f"""
+{any_btn} {{ color: {c['Text']}; border: 1px solid rgba(150, 170, 255, 0.30); border-radius: {r}px; padding: 6px 15px;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(255, 255, 255, 0.10),
+    stop:1 rgba(255, 255, 255, 0.03)); }}
+{hov} {{ border: 1px solid {c['Accent']}; color: {c['AccentHover']};
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(124, 227, 242, 0.20),
+    stop:1 rgba(124, 227, 242, 0.06)); }}
+{prs} {{ background: rgba(124, 227, 242, 0.24); }}
+{pri} {{ color: {c['OnAccent']}; border: 1px solid rgba(255, 255, 255, 0.35); font-weight: 700;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #8EEBF7, stop:0.55 #A3B4FF, stop:1 #CDA6FF); }}
+{pri_h} {{ color: {c['OnAccent']}; background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #B6F4FB,
+    stop:0.55 #BCC9FF, stop:1 #DEC2FF); }}
+{pri_p} {{ background: {c['AccentDown']}; }}"""
     if kind == "glossy":
         return f"""
 {any_btn} {{ color: {c['Text']}; border: 1px solid {c['Border']}; border-radius: {r}px; padding: 6px 16px;
@@ -267,7 +260,7 @@ def stylesheet() -> str:
     r_card, r_in, r_btn, r_chk = T["radius"]
     fs, title_px, cap_px = T["fs"], T["title_px"], T["cap_px"]
     tf = f'font-family: "{title_family()}";'
-    cap_color = c["Muted"] if T["name"] == "classic" else c["Hot"]
+    cap_color = c["Hot"]
     weight = 400 if T["fonts"][0] else 600
     chip_r = 0 if r_btn == 0 else min(13, r_btn + 4)
     return f"""
@@ -275,7 +268,7 @@ def stylesheet() -> str:
 QWidget {{ background: transparent; color: {c['Text']}; }}
 QMainWindow, QDialog, QMessageBox {{ background: {c['Bg']}; }}
 QLabel[role="title"] {{ {tf} font-size: {title_px}px; font-weight: {weight};
-    color: {c['Text'] if T['name'] == 'classic' else c['Accent']}; }}
+    color: {c['Accent']}; }}
 QLabel[role="subtitle"] {{ color: {c['Sub']}; }}
 QLabel[role="field"] {{ color: {c['Sub']}; font-size: {fs - 1}px; font-weight: 600; }}
 QLabel[role="caption"] {{ {tf} color: {cap_color}; font-size: {cap_px}px; font-weight: {weight}; }}
@@ -357,7 +350,7 @@ QTableView, QListWidget {{ background: transparent; alternate-background-color: 
     gridline-color: transparent; outline: 0; selection-background-color: {c['InputDown']}; selection-color: {c['Text']}; }}
 QTableView::item {{ padding-left: 6px; border: none; }}
 QHeaderView, QHeaderView::section {{ background: transparent; }}
-QHeaderView::section {{ color: {c['Sub'] if T['name'] == 'classic' else c['Hot']}; border: none;
+QHeaderView::section {{ color: {c['Hot']}; border: none;
     border-bottom: 1px solid {c['Border']}; padding: 5px 8px; font-size: {fs - 1}px; font-weight: 600; }}
 QTableCornerButton::section {{ background: transparent; border: none; }}
 
@@ -395,7 +388,7 @@ def draw_logo(p: QPainter, x: float, y: float, size: float, theme_colors: bool =
     p.save()
     p.setRenderHint(QPainter.Antialiasing)
     path = QPainterPath()
-    rad = {"hacker": 2, "bladerunner": 4, "y2k": 9}.get(T["name"], 8) * k
+    rad = {"y2k": 9, "space": 8}.get(T["name"], 8) * k
     path.addRoundedRect(QRectF(x, y, size, size), rad, rad)
     if T["name"] == "y2k":
         g = QLinearGradient(x, y, x, y + size)
@@ -403,16 +396,16 @@ def draw_logo(p: QPainter, x: float, y: float, size: float, theme_colors: bool =
         g.setColorAt(0.5, QColor("#FF4FD8"))
         g.setColorAt(1, QColor("#9B6BFF"))
         p.fillPath(path, g)
-    elif T["name"] == "bladerunner":
+    elif T["name"] == "space":
         g = QLinearGradient(x, y, x + size, y + size)
-        g.setColorAt(0, QColor("#FFB347"))
-        g.setColorAt(1, QColor("#FF3D8B"))
+        g.setColorAt(0, QColor("#8EEBF7"))
+        g.setColorAt(1, QColor("#B39CFF"))
         p.fillPath(path, g)
     else:
         p.fillPath(path, QColor(C["Accent"]))
     pen = QPen(QColor(C["OnAccent"]), 2.4 * k)
-    pen.setCapStyle(Qt.SquareCap if T["name"] == "hacker" else Qt.RoundCap)
-    pen.setJoinStyle(Qt.MiterJoin if T["name"] == "hacker" else Qt.RoundJoin)
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
     p.setPen(pen)
     pt = lambda a, b: QPointF(x + a * k, y + b * k)  # noqa: E731
     p.drawLine(pt(15, 7), pt(15, 20))

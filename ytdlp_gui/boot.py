@@ -1,5 +1,8 @@
-"""Boot intro: a fake terminal boot check, then the logo glitches in, then it fades into the app.
-About 3 seconds. A click or any key skips it."""
+"""Boot intro, about 3 seconds; a click or any key skips it.
+
+  Y2K    a fake terminal boot check, then the logo glitches in, then it fades into the app
+  Space  the logo drifts softly into view over the nebula, then fades into the app
+"""
 
 import random
 
@@ -8,7 +11,7 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPixmap
 from PySide6.QtWidgets import QWidget
 
 from . import __version__
-from .theme import C, mono_family, title_family
+from .theme import C, mono_family, theme_name, title_family
 
 TYPE_MS = 1500      # boot lines
 LOGO_MS = 1300      # logo glitching in + holding
@@ -89,6 +92,31 @@ class BootIntro(QWidget):
             tp.end()
             self.tints.append(t)
 
+    def _paint_calm(self, p, t, alpha):
+        from .backdrop import render_backdrop
+        if getattr(self, "_bg", None) is None or self._bg.size() != self.size():
+            self._bg = render_backdrop("space", self.width(), self.height())
+        if self.logo is None or self.logo.width() != max(200, self.width()):
+            self._make_logo()
+        p.setOpacity(max(0.0, alpha))
+        p.drawPixmap(0, 0, self._bg)
+        k = min(1.0, max(0.0, (t - 200) / 1300))
+        k = k * k * (3 - 2 * k)                               # ease in-out
+        ly = self.height() // 2 - 60 + int(14 * (1 - k))
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        for dx, dy in ((-3, 0), (3, 0), (0, -3), (0, 3), (-2, -2), (2, 2), (2, -2), (-2, 2)):
+            p.setOpacity(max(0.0, alpha) * k * 0.10)        # a soft glow around the letters
+            p.drawPixmap(dx, ly + dy, self.tints[1])
+        p.setOpacity(max(0.0, alpha) * k)
+        p.drawPixmap(0, ly, self.logo)
+        if t > 1600:
+            f = QFont(title_family())
+            f.setPixelSize(11)
+            p.setFont(f)
+            p.setOpacity(max(0.0, alpha) * min(1.0, (t - 1600) / 600) * 0.7)
+            p.setPen(QColor(C["Sub"]))
+            p.drawText(QRectF(0, ly + 200, self.width(), 30), Qt.AlignHCenter, "click to skip")
+
     def paintEvent(self, e):
         t = self._t()
         if t >= TYPE_MS + LOGO_MS + FADE_MS:
@@ -99,6 +127,9 @@ class BootIntro(QWidget):
         alpha = 1.0
         if t > TYPE_MS + LOGO_MS:
             alpha = 1.0 - (t - TYPE_MS - LOGO_MS) / FADE_MS
+        if theme_name() == "space":
+            self._paint_calm(p, t, alpha)
+            return
         p.setOpacity(max(0.0, alpha))
 
         mono = QFont(mono_family())

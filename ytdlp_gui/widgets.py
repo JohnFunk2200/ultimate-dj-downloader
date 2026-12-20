@@ -304,6 +304,35 @@ class NavItem(QWidget):
             p.setPen(QPen(color, 1.6))
             p.setBrush(Qt.NoBrush)
             p.drawRect(QRectF(14, h / 2 - 4, 8, 8))
+        elif style == "glow":
+            if on:
+                path = QPainterPath()
+                path.addRoundedRect(QRectF(1, 2, w - 2, h - 4), (h - 4) / 2, (h - 4) / 2)
+                g = QLinearGradient(0, 0, w, 0)
+                c0, c1 = QColor(color), QColor(color)
+                c0.setAlpha(64 if self.selected else 26)
+                c1.setAlpha(6)
+                g.setColorAt(0, c0)
+                g.setColorAt(1, c1)
+                p.fillPath(path, g)
+                if self.selected:
+                    edge = QColor(color)
+                    edge.setAlpha(110)
+                    p.setPen(QPen(edge, 1))
+                    p.drawPath(path)
+            from PySide6.QtGui import QRadialGradient
+            halo = QRadialGradient(QPointF(19, h / 2), 10)
+            hc = QColor(color)
+            hc.setAlpha(150 if self.selected else 80)
+            halo.setColorAt(0, hc)
+            hc2 = QColor(color)
+            hc2.setAlpha(0)
+            halo.setColorAt(1, hc2)
+            p.setPen(Qt.NoPen)
+            p.setBrush(halo)
+            p.drawEllipse(QPointF(19, h / 2), 10, 10)
+            p.setBrush(color)
+            p.drawEllipse(QPointF(19, h / 2), 3.5, 3.5)
         elif style == "pill":
             if on:
                 path = QPainterPath()
@@ -361,7 +390,8 @@ class NavItem(QWidget):
             tw = p.fontMetrics().horizontalAdvance(self.badge) + 12
             r = QRectF(w - tw - 6, h / 2 - 9, tw, 18)
             path = QPainterPath()
-            path.addRoundedRect(r, 9 if style in ("pill", "classic") else 0, 9 if style in ("pill", "classic") else 0)
+            rr = 9 if style in ("pill", "glow", "classic") else 0
+            path.addRoundedRect(r, rr, rr)
             p.fillPath(path, qc("Accent" if self.badge != "queued" else "Warn"))
             p.setPen(qc("OnAccent"))
             p.drawText(r, Qt.AlignCenter, self.badge)
