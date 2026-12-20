@@ -8,15 +8,16 @@ from pathlib import Path
 from PySide6.QtCore import QAbstractTableModel, QBuffer, QByteArray, QIODevice, QModelIndex, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QImage, QPixmap
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QFileDialog, QHeaderView, QLabel,
-                               QListWidget, QListWidgetItem, QMenu, QMessageBox, QSlider, QSplitter, QTableView,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QFileDialog, QFrame, QHeaderView, QLabel,
+                               QListWidget, QListWidgetItem, QMenu, QMessageBox, QSplitter, QTableView,
                                QVBoxLayout, QWidget)
 
 from . import library as L
 from .runner import in_thread, ui_call
 from .services import fmt_dur
 from .theme import qc
-from .widgets import ElidedLabel, button, card, combo, field, hbox, label, line_edit, media_icon, set_status
+from .widgets import (ElidedLabel, SeekSlider, button, card, combo, field, hbox, label, line_edit, media_icon,
+                      set_status)
 
 COLS = [("", 26), ("Title", 180), ("Artist", 130), ("Album", 120), ("Length", 54), ("Quality", 96)]
 FILTERS = ["All tracks", "Added in the last 7 days", "Missing cover art", "Missing title / artist",
@@ -363,13 +364,11 @@ class LibraryPage(QWidget):
         self.now.setMinimumWidth(200)
         from PySide6.QtWidgets import QSizePolicy
         self.now.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
-        self.seek = QSlider(Qt.Horizontal)
-        self.seek.setRange(0, 1000)
+        self.seek = SeekSlider(1000)
         self.seek.setEnabled(False)
         self.ptime = label("0:00 / 0:00", "small")
         self.ptime.setMinimumWidth(92)
-        self.vol = QSlider(Qt.Horizontal)
-        self.vol.setRange(0, 100)
+        self.vol = SeekSlider(100)
         self.vol.setFixedWidth(90)
         self.vol.setValue(int(round((self.win.prefs.get("PlayerVolume") or 0.8) * 100)))
         self.vol.setToolTip("Player volume")
@@ -440,6 +439,7 @@ class LibraryPage(QWidget):
         self.b_play.setIcon(self.icons["pause"])
         self.seek.setEnabled(True)
         self.win.player_started()
+        self.sync_mini()
 
         def ready(err):
             if err:
@@ -455,6 +455,7 @@ class LibraryPage(QWidget):
                 self.win.player_stopped()
             else:
                 self.win.player_started()
+            self.sync_mini()
         else:
             rows = sorted({i.row() for i in self.table.selectionModel().selectedRows()})
             self.play_row(rows[0] if rows else 0)
@@ -478,12 +479,13 @@ class LibraryPage(QWidget):
         self.seek.setEnabled(False)
         self.ptime.setText("0:00 / 0:00")
         self.win.player_stopped()
+        self.sync_mini()
 
-    def do_seek(self):
+    def do_seek(self, value=None):
         self.seeking = False
         p = self.player
         if p.duration:
-            p.seek(self.seek.value() / 1000 * p.duration)
+            p.seek((self.seek.value() if value is None else value) / 1000 * p.duration)
 
     def set_player_volume(self, v):
         self.player.set_volume(v / 100, muted=self.player.paused)
@@ -497,8 +499,17 @@ class LibraryPage(QWidget):
         if dur and not self.seeking:
             self.seek.setValue(int(min(1.0, pos / dur) * 1000))
         self.ptime.setText(f"{fmt_dur(pos) or '0:00'} / {fmt_dur(dur) or '0:00'}")
+        self.sync_mini()
         if p.ended:
             self.step(1)                       # carry on with the next track in the list
+
+    def now_name(self):
+        return self.now.text().removeprefix("\u25b6  ") if self.playing_path else ""
+
+    def sync_mini(self):
+        m = getattr(self.win, "mini", None)
+        if m:
+            m.sync()
 
     # ------------------------------------------------------------ folders / scanning
     def folders(self):
@@ -928,3 +939,61 @@ class LibraryPage(QWidget):
                 subprocess.Popen([exe], cwd=str(Path(exe).parent))
         except OSError as e:
             QMessageBox.warning(self, "rbxport", f"Could not start rbxport: {e}")
+
+
+class MiniPlayer(QFrame):
+    """'Now playing' strip under the sidebar visualizer while a Library track is loaded, so it can be
+    paused, skipped and scrubbed from any page. Click the title to jump to the Library."""
+
+    def __init__(self, page):
+        super().__init__()
+        self.page = page
+        self.seeking = False
+        self.setObjectName("card")
+        v = QVBoxLayout(self)
+        v.setContentsMargins(10, 7, 10, 6)
+        v.setSpacing(2)
+        self.title = ElidedLabel("", "small")
+        self.title.setCursor(Qt.PointingHandCursor)
+        self.title.setToolTip("Show the Library")
+        self.title.mousePressEvent = lambda e: page.win.show_page("lib")
+        v.addWidget(self.title)
+        self.seek = SeekSlider(1000)
+        v.addWidget(self.seek)
+        self.time = label("0:00 / 0:00", "small")
+        self.time.setMinimumWidth(self.time.fontMetrics().horizontalAdvance("00:00 / 00:00") + 4)
+        ic = {k: media_icon(k, qc("Text").name(), 14) for k in ("prev", "next", "play", "pause")}
+        self.icons = ic
+        self.b_prev, self.b_play, self.b_next = (button("", "ghost", w=28, h=26) for _ in range(3))
+        for b, k, tip in ((self.b_prev, "prev", "Previous track"), (self.b_play, "pause", "Play / pause"),
+                          (self.b_next, "next", "Next track")):
+            b.setIcon(ic[k])
+            b.setToolTip(tip)
+        v.addLayout(hbox(self.time, "stretch", self.b_prev, self.b_play, self.b_next, spacing=2))
+        self.b_prev.clicked.connect(lambda: page.step(-1))
+        self.b_next.clicked.connect(lambda: page.step(1))
+        self.b_play.clicked.connect(page.toggle_play)
+        self.seek.sliderPressed.connect(lambda: setattr(self, "seeking", True))
+        self.seek.sliderReleased.connect(self._release)
+        self.hide()
+
+    def _release(self):
+        self.seeking = False
+        self.page.do_seek(self.seek.value())
+
+    def sync(self):
+        pg = self.page
+        if not pg.playing_path:
+            self.hide()
+            return
+        p = pg.player
+        name = pg.now_name()
+        if self.title.text() != name:
+            self.title.setText(name)
+        dur, pos = p.duration, p.position
+        if dur and not self.seeking:
+            self.seek.setValue(int(min(1.0, pos / dur) * 1000))
+        self.time.setText(f"{fmt_dur(pos) or '0:00'} / {fmt_dur(dur) or '0:00'}")
+        self.b_play.setIcon(self.icons["play" if p.paused else "pause"])
+        if not self.isVisible():
+            self.show()

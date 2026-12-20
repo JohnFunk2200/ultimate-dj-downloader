@@ -4,8 +4,6 @@ tile with a soft glow. Same in every look. Used for the window / Dock icon, the 
 
 Drawn in an 824 x 824 unit box (the macOS icon grid: an 824 px shape on a 1024 px canvas) and scaled to fit."""
 
-import math
-
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QConicalGradient, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
 
@@ -18,17 +16,33 @@ def _c(h, a=255):
     return c
 
 
-def squircle(x, y, s, n=5.0, steps=240) -> QPainterPath:
-    """Apple-style rounded square (superellipse), smoother than a rounded rectangle."""
+# One continuous corner, as (along the incoming edge, along the outgoing edge) in multiples of the radius,
+# measured from the corner point. The widely used Bezier constants for iOS / macOS continuous corners.
+_CORNER = [("L", (1.52866471, 0.0)),
+           ("C", (1.08849323, 0.0), (0.86840689, 0.02221359), (0.66993427, 0.06549600)),
+           ("L", (0.63149399, 0.07491100)),
+           ("C", (0.37282392, 0.16905899), (0.16906013, 0.37282401), (0.07491176, 0.63149399)),
+           ("L", (0.06549600, 0.66993427)),
+           ("C", (0.02221359, 0.86840689), (0.0, 1.08849323), (0.0, 1.52866471))]
+
+
+def squircle(x, y, s, radius=None) -> QPainterPath:
+    """Apple's icon shape: straight sides and "continuous" corners whose curve eases in over ~1.53 x the
+    radius, instead of starting abruptly like a plain rounded rectangle. macOS icons: radius ~22.5 % of the shape."""
+    r = s * 0.225 if radius is None else radius
+    L, T, R, B = x, y, x + s, y + s
+    corners = [lambda a, b: QPointF(R - a * r, T + b * r),      # top-right (coming along the top edge)
+               lambda a, b: QPointF(R - b * r, B - a * r),      # bottom-right (coming down the right edge)
+               lambda a, b: QPointF(L + a * r, B - b * r),      # bottom-left (coming along the bottom edge)
+               lambda a, b: QPointF(L + b * r, T + a * r)]      # top-left (coming up the left edge)
     p = QPainterPath()
-    r = s / 2
-    cx, cy = x + r, y + r
-    for i in range(steps + 1):
-        t = 2 * math.pi * i / steps
-        ct, st = math.cos(t), math.sin(t)
-        px = cx + r * math.copysign(abs(ct) ** (2 / n), ct)
-        py = cy + r * math.copysign(abs(st) ** (2 / n), st)
-        (p.moveTo if i == 0 else p.lineTo)(px, py)
+    p.moveTo(L + 1.52866471 * r, T)
+    for m in corners:
+        for op in _CORNER:
+            if op[0] == "L":
+                p.lineTo(m(*op[1]))
+            else:
+                p.cubicTo(m(*op[1]), m(*op[2]), m(*op[3]))
     p.closeSubpath()
     return p
 
@@ -58,7 +72,7 @@ def draw_app_icon(p: QPainter, x: float, y: float, size: float, shadow: bool = F
     p.setPen(Qt.NoPen)
     if shadow:
         for i, a in enumerate((10, 14, 18)):
-            p.fillPath(squircle(-6 + i * 3, 18 - i * 4, U + 12 - i * 6), _c("#000000", a))
+            p.fillPath(squircle(-6 + i * 3, 18 - i * 4, U + 12 - i * 6, U * 0.225), _c("#000000", a))
     tile = squircle(0, 0, U)
     g = QLinearGradient(0, 0, 0, U)
     g.setColorAt(0, _c("#2B2F77"))
@@ -120,5 +134,5 @@ def draw_app_icon(p: QPainter, x: float, y: float, size: float, shadow: bool = F
     p.restore()
     p.setPen(QPen(_c("#FFFFFF", 30), 3))
     p.setBrush(Qt.NoBrush)
-    p.drawPath(squircle(1.5, 1.5, U - 3))
+    p.drawPath(squircle(1.5, 1.5, U - 3, U * 0.225 - 1.5))
     p.restore()

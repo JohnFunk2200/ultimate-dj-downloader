@@ -44,8 +44,11 @@ Logs are stored in the same `yt-dlp-gui` folder, and settings in `%APPDATA%\yt-d
 
 * Two looks: **Space** (dark, default) - a calm nebula with soft glowing glass panels - and **Y2K Webcore** (light).
   The **LIGHT / DARK** button (top right) switches between them and restarts the app. Each look has its own painted
-  background, fonts, buttons, intro and sidebar music visualizer. (Older settings with the removed Hacker, Blade Runner
-  or Classic looks open in Space.)
+  background, fonts, buttons, intro and sidebar music visualizer. Space's visualizer works like the old iTunes one
+  (Magnetosphere): glowing particles orbit invisible charges that listen to the bass, mids and highs, leaving light
+  trails. (Older settings with the removed Hacker, Blade Runner or Classic looks open in Space.)
+* While a Library track is loaded, a small player sits under the visualizer: pause, skip and scrub from any page;
+  click the title to jump to the Library. Timeline and volume bars jump to wherever you click.
 * One **Download** page: paste or drop anything in the bar at the top; the page switches to the right service's
   settings by itself (the YouTube / SoundCloud / Spotify / TIDAL buttons show a service's settings directly).
 * The boot intro can be turned off in the music menu. A click or any key skips it.
@@ -69,6 +72,13 @@ Under **Find the songs on**, pick **Soulseek, then YouTube Music** or **Soulseek
   app's settings folder only, never on the command line.
 * looks up every song in one sockseek run by artist, title and length, preferring **FLAC first, then MP3 320**
   (or MP3 320 first / FLAC only / anything). Searches are spaced out the way Soulseek likes, so big lists take a while.
+  Songs with no result get a second, harder try (looser search, longer wait).
+* **Check** searches Soulseek too, without downloading: each song shows what Soulseek has (e.g. "FLAC 16-bit",
+  the file and the user). With "Soulseek, then YouTube Music", the songs Soulseek doesn't have are then checked on
+  YouTube Music.
+* A wrong Soulseek password stops the run right away, says so and opens the login box; the song list stays as it
+  was, so just press the button again. ("INVALIDPASS" means the user name exists with another password - pick a
+  new name to make a new account.)
 * moves, renames and tags the files like the YouTube ones (Spotify / TIDAL tags + cover), keeps their own format
   (FLAC / MP3; AIFF mode turns FLAC into AIFF), and runs the real-quality check below on each one.
 * sends what Soulseek doesn't have on to YouTube Music / YouTube (or lists it as not found).

@@ -10,6 +10,7 @@ from . import tools
 from .paths import TOOLS_DIR
 from .runner import in_thread
 from .services import fmt_diff, fmt_dur, fmt_quality, search_args, search_query, to_float, youtube_search_url
+from .theme import C
 from .widgets import ElidedLabel, Table, button, hbox, label, line_edit, progress, set_progress, set_status
 
 PRINT_FMT = "%(id)s\t%(title)s\t%(channel,uploader,artist|)s\t%(duration|0)s\t%(webpage_url,url)s\t%(acodec|)s\t%(abr|0)s"
@@ -373,7 +374,7 @@ class ToolsDialog(QDialog):
 class SoulseekDialog(QDialog):
     """Soulseek user name, password and (optional) listening port. Saved in the app's settings folder only."""
 
-    def __init__(self, parent, prefs):
+    def __init__(self, parent, prefs, problem=""):
         super().__init__(parent)
         self.prefs = prefs
         self.setWindowTitle("Soulseek")
@@ -409,6 +410,11 @@ class SoulseekDialog(QDialog):
                           "small", wrap=True))
         self.status = ElidedLabel("", "status")
         v.addWidget(self.status)
+        if problem:
+            note = label(problem, "small", wrap=True)
+            note.setStyleSheet(f"color: {C['Danger']};")
+            v.insertWidget(2, note)
+            self.resize(560, 420)
         v.addStretch(1)
         ok, cancel = button("Save", "primary", 100, 34), button("Cancel", w=90, h=34)
         ok.setDefault(True)

@@ -95,7 +95,8 @@ def main() -> int:
     load_fonts()
     app.setPalette(_palette())
     app.setStyleSheet(stylesheet())
-    app.setWindowIcon(app_icon())
+    if not (sys.platform == "darwin" and getattr(sys, "frozen", False)):
+        app.setWindowIcon(app_icon())   # the Mac app bundle has its own icon - setting one here would replace it
 
     from .dialogs import SetupDialog
     from .main_window import MainWindow

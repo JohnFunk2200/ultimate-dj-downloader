@@ -76,14 +76,52 @@ def write_list(tracks, path) -> dict:
     return rows
 
 
-def args(list_csv, out_dir, quality, port=0) -> list:
+HARDER = ["--desperate", "--search-timeout", "15000"]   # 2nd try for songs with no result: looser + longer
+CHECK_ONLY = ["--print", "json"]                         # search, print the matching files, download nothing
+
+
+def args(list_csv, out_dir, quality, port=0, extra=()) -> list:
     a = [str(list_csv), "--input-type", "csv", "--config", str(CONF), "-o", str(out_dir),
          "--name-format", "{row}", "--no-write-index", "--no-skip-existing", "--progress-json", "--no-progress",
-         "--remove-ft", "--length-tol", "5", "--pref-length-tol", "2"]
+         "--remove-ft", "--length-tol", "5", "--pref-length-tol", "2", "--search-timeout", "8000"]
     a += list(quality or QUALITY["FLAC first, then MP3 320  (recommended)"])
     if port:
         a += ["--listen-port", str(int(port))]
+    a += list(extra)
+    if "--search-timeout" in extra:                      # the later value wins, but keep the line tidy
+        i = a.index("--search-timeout")
+        del a[i:i + 2]
     return a
+
+
+def is_login_error(text: str) -> bool:
+    return bool(re.search(r"login failed|rejected login|INVALIDPASS|INVALIDUSERNAME|invalid (user|pass)", text or "", re.I))
+
+
+def parse_results(line: str):
+    """--print json: one JSON list of matching files per song, in list order (best first). -> list or None"""
+    s = line.strip()
+    if not s.startswith("["):
+        return None
+    try:
+        v = json.loads(s)
+    except ValueError:
+        return None
+    return v if isinstance(v, list) else None
+
+
+def describe_result(item) -> tuple:
+    """(quality, 'file name  (user)') for the Source / Match columns."""
+    f = (item or {}).get("File") or {}
+    user = ((item or {}).get("User") or {}).get("Username") or ""
+    name = (f.get("Filename") or "").replace("\\", "/").split("/")[-1]
+    ext = name.rsplit(".", 1)[-1].upper() if "." in name else ""
+    if ext in ("FLAC", "WAV", "AIFF", "AIF", "ALAC"):
+        bits = f.get("BitDepth")
+        q = f"{ext} {bits}-bit" if bits else ext
+    else:
+        q = f"{ext} {f.get('Bitrate')} kbps" if f.get("Bitrate") else ext
+    return q, f"{name}  ({user})" if user else name
 
 
 def parse(line: str):

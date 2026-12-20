@@ -225,6 +225,104 @@ class Backdrop(QWidget):
             p.drawPixmap(0, 0, self._pm)
 
 
+class Sparks:
+    """Space-look visualizer, after the old iTunes visualizer (Robert Hodgin's Magnetosphere): six invisible
+    charges drift around the panel, half pulling and half pushing, each listening to a slice of the spectrum.
+    About 200 glowing particles orbit them and leave fading light trails. The trails live in an image that
+    fades a little every frame and gets the particles added on top (additive light, so overlaps glow)."""
+
+    COUNT = 200
+
+    def __init__(self, w, h, dpr, bands):
+        self.w, self.h, self.size, self.bands = w, h, (w, h, dpr), bands
+        r = random.Random(11)
+        self.nodes = [dict(b0=i * bands // 6, b1=(i + 1) * bands // 6, sign=1 if i % 2 == 0 else -1,
+                           ax=r.uniform(0.25, 0.42), ay=r.uniform(0.18, 0.32), fx=r.uniform(0.004, 0.009),
+                           fy=r.uniform(0.005, 0.011), ph=r.uniform(0, 6.28), x=0.0, y=0.0, s=0.0)
+                      for i in range(6)]
+        self.parts = [[r.uniform(0, w), r.uniform(0, h), r.uniform(-0.3, 0.3), r.uniform(-0.3, 0.3), i % bands,
+                       r.uniform(0.6, 1.0)] for i in range(self.COUNT)]
+        self.buf = QImage(max(1, int(w * dpr)), max(1, int(h * dpr)), QImage.Format_ARGB32_Premultiplied)
+        self.buf.setDevicePixelRatio(dpr)
+        self.buf.fill(Qt.transparent)
+        self.dpr = dpr
+        self.sprites = {}
+
+    def sprite(self, i):
+        """Soft glow dot for band i, cyan (bass) -> violet -> pink (highs); drawn once, stamped every frame."""
+        if i not in self.sprites:
+            t = i / max(1, self.bands - 1)
+            a, b = (QColor("#7CE3F2"), QColor("#9C8CFF")) if t < 0.5 else (QColor("#9C8CFF"), QColor("#FF9BE0"))
+            u = t / 0.5 if t < 0.5 else (t - 0.5) / 0.5
+            c = QColor.fromRgbF(a.redF() + (b.redF() - a.redF()) * u, a.greenF() + (b.greenF() - a.greenF()) * u,
+                                a.blueF() + (b.blueF() - a.blueF()) * u)
+            c = QColor.fromHsvF(c.hsvHueF(), min(1.0, c.hsvSaturationF() * 1.35), c.valueF() * 0.9)
+            pm = QPixmap(32, 32)
+            pm.fill(Qt.transparent)
+            q = QPainter(pm)
+            rg = QRadialGradient(16, 16, 16)
+            c0 = QColor(c)
+            rg.setColorAt(0, c0)
+            c1 = QColor(c)
+            c1.setAlpha(120)
+            rg.setColorAt(0.25, c1)
+            c2 = QColor(c)
+            c2.setAlpha(0)
+            rg.setColorAt(1, c2)
+            q.fillRect(0, 0, 32, 32, rg)
+            q.end()
+            self.sprites[i] = pm
+        return self.sprites[i]
+
+    def step(self, lv, beat, t):
+        W, H = self.w, self.h
+        for i, n in enumerate(self.nodes):
+            n["x"] = W / 2 + math.sin(t * n["fx"] + n["ph"]) * W * n["ax"]
+            n["y"] = H / 2 + math.cos(t * n["fy"] + n["ph"] * 1.3) * H * n["ay"]
+            seg = lv[n["b0"]:n["b1"]] or [0.0]
+            v = sum(seg) / len(seg)
+            n["s"] = 0.15 + 1.6 * v * v + 0.8 * beat * (1 if i < 2 else 0.3)
+        nodes = [(n["x"], n["y"], n["sign"] * n["s"] * 9.0) for n in self.nodes]
+        for p in self.parts:
+            x, y, vx, vy = p[0], p[1], p[2], p[3]
+            ax = ay = 0.0
+            for nx, ny, k in nodes:
+                dx, dy = nx - x, ny - y
+                d2 = dx * dx + dy * dy + 60.0
+                f = k / (d2 * math.sqrt(d2))
+                ax += f * (dx * 6 - dy * 3.5)          # pull / push plus a sideways swirl -> orbits
+                ay += f * (dy * 6 + dx * 3.5)
+            if x < 22:                                 # soft walls near the edges
+                ax += (22 - x) * 0.012
+            elif x > W - 22:
+                ax -= (x - (W - 22)) * 0.012
+            if y < 14:
+                ay += (14 - y) * 0.02
+            elif y > H - 14:
+                ay -= (y - (H - 14)) * 0.02
+            vx, vy = (vx + ax) * 0.94, (vy + ay) * 0.94
+            sp = math.hypot(vx, vy)
+            if sp > 3.0:
+                vx, vy = vx * 3.0 / sp, vy * 3.0 / sp
+            p[0], p[1], p[2], p[3] = min(W - 2, max(2, x + vx)), min(H - 2, max(2, y + vy)), vx, vy
+        q = QPainter(self.buf)
+        q.setRenderHint(QPainter.SmoothPixmapTransform)
+        q.setCompositionMode(QPainter.CompositionMode_DestinationIn)      # trails fade a little every frame
+        q.fillRect(QRectF(0, 0, W, H), QColor(0, 0, 0, 200))
+        q.setCompositionMode(QPainter.CompositionMode_Plus)
+        glow = self.sprite(self.bands // 2)
+        for n in self.nodes:                                              # faint light where the charges are
+            q.setOpacity(min(1.0, 0.08 + 0.22 * n["s"]) * 0.35)
+            r = 10 + 10 * n["s"]
+            q.drawPixmap(QRectF(n["x"] - r, n["y"] - r, 2 * r, 2 * r), glow, QRectF(0, 0, 32, 32))
+        for x, y, vx, vy, b, wgt in self.parts:
+            v = lv[b] if b < len(lv) else 0.0
+            r = 0.8 + 1.8 * v + 0.4 * math.hypot(vx, vy)
+            q.setOpacity(min(1.0, 0.18 + 0.55 * v) * wgt)
+            q.drawPixmap(QRectF(x - r, y - r, 2 * r, 2 * r), self.sprite(b), QRectF(0, 0, 32, 32))
+        q.end()
+
+
 class Visualizer(QWidget):
     """Small animated panel in the sidebar that moves with the music, styled per look."""
 
@@ -242,6 +340,9 @@ class Visualizer(QWidget):
         self.rnd = random.Random(3)
         self.drops = [[self.rnd.uniform(0, 1), self.rnd.uniform(0, 1), self.rnd.uniform(0.5, 1)] for _ in range(26)]
         self.sparks = []
+        self.sparks_sim = None      # Space look: Magnetosphere-style particles (see Sparks)
+        self.beat = 0.0
+        self.playing = False
         self.setFixedHeight(96)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -261,6 +362,13 @@ class Visualizer(QWidget):
             for _ in range(3):
                 self.sparks.append([self.rnd.uniform(0, 1), self.rnd.uniform(0, 1), 1.0])
         self.sparks = [[x, y, a - 0.06] for x, y, a in self.sparks if a > 0.06]
+        if theme_name() == "space":
+            idle = not self.playing and not any(v > 0.02 for v in self.levels)
+            lv = self.levels if not idle else [0.05 + 0.04 * math.sin(self.t / 11 + i / 2) for i in range(self.BARS)]
+            dpr = self.devicePixelRatioF()
+            if self.sparks_sim is None or self.sparks_sim.size != (self.width(), self.height(), dpr):
+                self.sparks_sim = Sparks(self.width(), self.height(), dpr, self.BARS)
+            self.sparks_sim.step(lv, self.beat if not idle else 0.0, self.t)
         self.update()
 
     def paintEvent(self, e):
@@ -282,38 +390,8 @@ class Visualizer(QWidget):
             p.fillPath(path, g)
             p.save()
             p.setClipPath(path)
-            if beat > 0.05:                                      # a soft pulse of light on the beat
-                rg = QRadialGradient(w / 2, h, w * 0.7)
-                rg.setColorAt(0, _c(C["Glow"], int(70 * beat)))
-                rg.setColorAt(1, _c(C["Glow"], 0))
-                p.fillRect(self.rect(), rg)
-            p.setPen(Qt.NoPen)
-            for i, (sx, sy, sp) in enumerate(self.drops):        # slowly twinkling stars
-                a = 40 + 150 * (0.5 + 0.5 * math.sin(self.t / (14 * sp) + i * 1.7))
-                p.setBrush(_c("#FFFFFF", a))
-                p.drawEllipse(QPointF(sx * w, sy * h * 0.7), 0.9, 0.9)
-            pts = [QPointF((i + 0.5) * bw, h - 10 - v * (h - 26)) for i, v in enumerate(lv)]
-            edge = QPainterPath(QPointF(0, pts[0].y()))
-            for a0, a1 in zip(pts, pts[1:]):                      # smooth curve through the band levels
-                edge.quadTo(a0, QPointF((a0.x() + a1.x()) / 2, (a0.y() + a1.y()) / 2))
-            edge.lineTo(QPointF(w, pts[-1].y()))
-            wave = QPainterPath(edge)
-            wave.lineTo(QPointF(w, h))
-            wave.lineTo(QPointF(0, h))
-            wave.closeSubpath()
-            fill = QLinearGradient(0, 0, w, 0)
-            fill.setColorAt(0, _c("#7CE3F2", 150))
-            fill.setColorAt(0.5, _c("#9C8CFF", 150))
-            fill.setColorAt(1, _c("#FF9BE0", 150))
-            p.fillPath(wave, fill)
-            fade = QLinearGradient(0, h * 0.3, 0, h)
-            fade.setColorAt(0, _c("#0B1232", 0))
-            fade.setColorAt(1, _c("#0B1232", 200))
-            p.fillPath(wave, fade)
-            p.setBrush(Qt.NoBrush)
-            for pw, a in ((6, 40), (2, 220)):
-                p.setPen(QPen(_c("#CFF8FF", a), pw))
-                p.drawPath(edge)
+            if self.sparks_sim:
+                p.drawImage(QRectF(0, 0, w, h), self.sparks_sim.buf)
             p.restore()
             p.setPen(QPen(_c(C["Border"]), 1))
             p.setBrush(Qt.NoBrush)

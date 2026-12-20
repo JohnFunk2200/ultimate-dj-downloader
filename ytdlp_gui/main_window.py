@@ -44,6 +44,7 @@ SONG_STATES = {
     "locked": ("Locked (DRM)", "Danger"), "unavailable": ("Not available", "Danger"),
     "owned": ("Already in your library", "Sub"), "done-check": ("Downloaded - check quality", "Warn"),
     "done-fake": ("Downloaded - fake quality", "Danger"),
+    "found-slsk": ("Found - Soulseek", "Success"), "not-slsk": ("Not on Soulseek", "Warn"),
 }
 LOCKED_STATES = {"found": ("Locked -> YouTube Music", "Success"), "found-yt": ("Locked -> YouTube (check it)", "Warn"),
                  "missing": ("Locked - not found", "Danger")}
@@ -345,7 +346,8 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP_TITLE)
-        self.setWindowIcon(app_icon())
+        if not (sys.platform == "darwin" and getattr(sys, "frozen", False)):
+            self.setWindowIcon(app_icon())
         self.runner = Runner(self)
         self.busy = self.cancelled = False
         self.file_log = None
@@ -417,6 +419,9 @@ class MainWindow(QMainWindow):
         from .library_page import LibraryPage
         self.libpage = LibraryPage(self)
         self.pages["lib"] = self.libpage
+        from .library_page import MiniPlayer
+        self.mini = MiniPlayer(self.libpage)
+        self.mini_slot.addWidget(self.mini)
         self.stack.addWidget(self.dl_page)
         self.stack.addWidget(self.libpage)
         self.stack.addWidget(self.cv)
@@ -470,6 +475,9 @@ class MainWindow(QMainWindow):
         v.addWidget(self.tool_label)
         self.viz = Visualizer(self.audible_samples)
         v.addWidget(self.viz)
+        self.mini_slot = QVBoxLayout()               # the Library's mini player goes here (made with the Library)
+        self.mini_slot.setContentsMargins(0, 6, 0, 0)
+        v.addLayout(self.mini_slot)
         v.addSpacing(6)
         self.btn_music = button("", "ghost", h=30)
         self.btn_music.clicked.connect(self.music_menu)
@@ -1582,7 +1590,8 @@ class MainWindow(QMainWindow):
         stages = val(c.source, MATCH_SOURCES) if c.source else ["ytm", "yt"]
         if c.songs and c.songs_url == text.strip() and not c.unread:
             self.run.name = c.songs_name
-            todo = [s for s in c.songs if s.status in ("found", "found-yt", "manual", "pending", "failed", "available", "original", "freedl")]
+            todo = [s for s in c.songs if s.status in ("found", "found-yt", "manual", "pending", "failed", "available",
+                                                      "original", "freedl", "found-slsk", "not-slsk")]
             if not todo:
                 self.set_busy(False)
                 self.file_log = None
@@ -1660,107 +1669,96 @@ class MainWindow(QMainWindow):
             c.log.add(f"> Finding {to_find} song(s) on {'YouTube Music' if stages[0] == 'ytm' else 'YouTube'}...", "Accent")
         self.start_next_match()
 
-    # ------------------------------------------------------------ Soulseek pass: all songs in one sockseek run
-    def soulseek_login(self):
-        if SoulseekDialog(self, self.prefs).exec():
+    # ------------------------------------------------------------ Soulseek: all songs in one sockseek run
+    def soulseek_login(self, problem=""):
+        if SoulseekDialog(self, self.prefs, problem).exec():
             self.save_settings()
             return True
         return False
 
-    def start_slsk_pass(self, c, tracks, rest):
-        """Soulseek first for every song that still needs a file; what isn't found goes on to `rest`
-        (YouTube Music / YouTube) or is reported as not found."""
-        m = self.mt
-        cands = []
-        for tr in tracks:
+    def slsk_candidates(self, c, m, songs):
+        """Songs that still need a Soulseek look-up. Unticked ones, links you picked yourself and (with
+        'Skip songs I already have') songs already in the folder or library are left out."""
+        out = []
+        for tr in songs:
             if tr.status == "skip" or (tr.url and tr.status == "manual"):
-                continue                      # unticked, or a link you picked yourself
+                continue
             tr.file = self.match_file(m, tr)
             if c.skip.isChecked() and (self.match_exists(m, tr) or self.match_owned(tr)):
-                continue                      # the normal loop reports these as "already there"
-            cands.append(tr)
-        if not cands:
-            m.stages = rest
-            self.start_next_match()
-            return
+                continue
+            out.append(tr)
+        return out
+
+    def slsk_ready(self, c, go, give_up):
+        """Login + sockseek installed, then go(). give_up(why) when there is no login or no sockseek."""
         if not soulseek.has_login(self.prefs):
             c.log.add("> Soulseek needs a login (user name + password)...", "Accent")
             if not self.soulseek_login():
-                self.set_busy(False)
-                self.file_log = None
-                set_status(c.status, "Soulseek needs a login - click Soulseek login..., or pick YouTube Music under "
-                                     "'Find the songs on'", "warn")
-                c.log.add("    no login - nothing downloaded", "Warn")
+                give_up("login")
                 return
-        if not tools.find("sockseek"):
-            c.log.add("> Getting the Soulseek helper (sockseek, about 45 MB, only this once)...", "Accent")
-
-            def prog(x):
-                what, d, t = x
-                set_status(c.status, f"Downloading the Soulseek helper  {d / 1048576:.0f} of {t / 1048576:.0f} MB"
-                           if t else "Setting up the Soulseek helper...")
-                if t:
-                    set_progress(c.bar, d / t * 100)
-
-            def done(res, err):
-                if self.cancelled:
-                    self.complete_matching()
-                elif err:
-                    c.log.add(f"    could not get sockseek: {err}", "Danger")
-                    self._slsk_skip(c, cands, rest, "the Soulseek helper could not be installed")
-                else:
-                    c.log.add(f"    sockseek {res} ready", "Success")
-                    self.refresh_tool_label()
-                    self._slsk_run(c, cands, rest)
-            in_thread(lambda rep: tools.install_sockseek(lambda w, d, t: rep((w, d, t))), done, prog)
+        if tools.find("sockseek"):
+            go()
             return
-        self._slsk_run(c, cands, rest)
+        c.log.add("> Getting the Soulseek helper (sockseek, about 45 MB, only this once)...", "Accent")
 
-    def _slsk_skip(self, c, cands, rest, why):
-        m = self.mt
-        if rest:
-            c.log.add(f"> Soulseek skipped ({why}) - using {'YouTube Music' if rest[0] == 'ytm' else 'YouTube'} instead",
-                      "Warn")
-        else:
-            for tr in cands:
-                tr.slsk, tr.status = "missing", "missing"
-                m.missing.append(tr.file.name)
-                self.update_song_row(tr)
-        m.stages = rest
-        self.start_next_match()
+        def prog(x):
+            what, d, t = x
+            set_status(c.status, f"Downloading the Soulseek helper  {d / 1048576:.0f} of {t / 1048576:.0f} MB"
+                       if t else "Setting up the Soulseek helper...")
+            if t:
+                set_progress(c.bar, d / t * 100)
 
-    def _slsk_run(self, c, cands, rest):
+        def done(res, err):
+            if self.cancelled:
+                give_up("cancelled")
+            elif err:
+                c.log.add(f"    could not get sockseek: {err}", "Danger")
+                give_up("tool")
+            else:
+                c.log.add(f"    sockseek {res} ready", "Success")
+                self.refresh_tool_label()
+                go()
+        in_thread(lambda rep: tools.install_sockseek(lambda w, d, t: rep((w, d, t))), done, prog)
+
+    def slsk_run(self, c, cands, extra, on_done, label, out_dir=None):
+        """One sockseek run over `cands`. on_done(st) gets: st.found {id(track): (track, event)}, st.results
+        {id(track): [files]} (Check), st.events, st.errors, st.dir."""
         try:
             soulseek.write_config(self.prefs["SlskUser"], self.prefs["SlskPass"])
-            inc = Path(self.run.dir) / f".soulseek-{uuid.uuid4().hex[:8]}"
+            inc = Path(out_dir or self.run.dir) / f".soulseek-{uuid.uuid4().hex[:8]}"
             inc.mkdir(parents=True, exist_ok=True)
             rows = soulseek.write_list(cands, inc / "songs.csv")
         except OSError as e:
-            self._slsk_skip(c, cands, rest, f"could not write its files: {e}")
+            on_done(Obj(found={}, results={}, events=0, errors=[f"could not write its files: {e}"], dir=None,
+                        cands=cands))
             return
-        st = Obj(dir=inc, rows=rows, rest=rest, cands=cands, ok={}, done=0, total=len(cands), by_key={}, errors=[],
-                 events=0)
+        st = Obj(dir=inc, rows=rows, cands=cands, found={}, results={}, done=0, total=len(cands), by_key={},
+                 errors=[], events=0, lists=[], on_done=on_done)
         for tr in cands:
             st.by_key.setdefault(soulseek.key(tr.artist, tr.title), []).append(tr)
             tr.status = "checking"
             self.update_song_row(tr)
-        pref = c.slsk_q.currentText().split("  (")[0]
-        c.log.add(f"> Looking for {len(cands)} song(s) on Soulseek - {pref}...", "Accent")
-        c.log.add("    searches are spaced out so Soulseek doesn't ban the account - long lists take a while", "Muted")
+        for i, ln in enumerate(label.split("\n")):
+            c.log.add(ln, "Muted" if i else "Accent")
         set_status(c.status, f"Soulseek: searching {len(cands)} song(s)...")
         set_progress(c.bar, 0)
-        a = soulseek.args(inc / "songs.csv", inc, val(c.slsk_q, soulseek.QUALITY), self.prefs.get("SlskPort") or 0)
+        a = soulseek.args(inc / "songs.csv", inc, val(c.slsk_q, soulseek.QUALITY), self.prefs.get("SlskPort") or 0,
+                          extra)
         self.start_tool(tools.find("sockseek"), a, self._slsk_line, self._slsk_exit, st)
 
     @staticmethod
     def _slsk_find(st, d):
         for tr in st.by_key.get(soulseek.key(d.get("artist"), d.get("title")), []):
-            if tr.slsk != "done":
+            if id(tr) not in st.found:
                 return tr
         return None
 
     def _slsk_line(self, line, src, st):
-        c = self.mt.ctx
+        c = self.slsk_ctx
+        res = soulseek.parse_results(line)
+        if res is not None:                      # Check: the files found for the next song in the list
+            st.lists.append(res)
+            return
         ev = soulseek.parse(line)
         if not ev:
             t = line.strip()
@@ -1784,44 +1782,154 @@ class MainWindow(QMainWindow):
         elif typ == "track_state" and d.get("lifecycleState") == "Terminal":
             st.done += 1
             set_progress(c.bar, st.done / max(1, st.total) * 100)
-            ok = d.get("terminalOutcome") == "Succeeded" and d.get("downloadPath")
-            row = soulseek.row_of(d.get("downloadPath")) if ok else None
+            ok = d.get("terminalOutcome") == "Succeeded"
+            row = soulseek.row_of(d.get("downloadPath")) if ok and d.get("downloadPath") else None
             tr = st.rows.get(row) if row else self._slsk_find(st, d)
             if ok and tr:
-                st.ok[row] = d
-                c.log.add(f"    found: {tr.file.name}  -  {soulseek.describe(d)}", "Success")
+                st.found[id(tr)] = (tr, d)
+                if d.get("downloadPath"):
+                    c.log.add(f"    found: {tr.file.name}  -  {soulseek.describe(d)}", "Success")
             elif tr:
                 tr.status = "pending"
                 self.update_song_row(tr)
                 why = re.sub(r"(?<!^)([A-Z])", r" \1", d.get("failureReason") or "").lower() or "not found"
                 c.log.add(f"    not on Soulseek: {tr.file.name}  ({why})", "Muted")
-            set_status(c.status, f"Soulseek: {st.done} of {st.total} looked up, {len(st.ok)} found")
+            set_status(c.status, f"Soulseek: {st.done} of {st.total} looked up, {len(st.found)} found")
 
     def _slsk_exit(self, code, st):
+        if st.lists and len(st.lists) == len(st.cands):          # Check: results come in list order
+            for tr, res in zip(st.cands, st.lists):
+                if res:
+                    st.results[id(tr)] = res
+        elif st.lists:                                            # lists don't line up: trust the per-song events
+            for tr, _ in st.found.values():
+                st.results[id(tr)] = [{}]
+        st.on_done(st)
+
+    def slsk_problem(self, st):
+        """None when sockseek got going; otherwise ('login' | 'other', message)."""
+        if st.events:
+            return None
+        text = " ".join(st.errors)
+        if soulseek.is_login_error(text):
+            user = self.prefs.get("SlskUser") or ""
+            return "login", (f"Soulseek refused the login: the user name \"{user}\" exists with a different "
+                             "password. Enter that account's password, or pick a new user name (Soulseek makes "
+                             "the account the first time you log in).")
+        return "other", (st.errors[-1] if st.errors else "sockseek stopped before searching") + \
+            " - check your internet / VPN, or try again in 30 minutes if the account was banned for too many searches."
+
+    def slsk_stop(self, c, st, prev, kind, msg, download=True):
+        """Soulseek never got going: put every song back the way it was and end the run - no 'not found'."""
         import shutil
+        if st.dir:
+            shutil.rmtree(st.dir, ignore_errors=True)
+        for tr in st.cands:
+            tr.status = prev.get(id(tr), "pending")
+            self.update_song_row(tr)
+        c.log.add(f"    {msg}", "Danger")
+        self.set_busy(False)
+        short = "Soulseek login failed - fix it and press the button again" if kind == "login" else \
+            "Soulseek did not work - see the Log"
+        set_status(c.status, short, "error")
+        set_progress(c.bar, 0)
+        c.log.add(f"--- {c.status.text()} ---", status_color(c.status))
+        if download:
+            self.save_run_log(self.run.name, self.run_header("download"))
+            self.log_saved(c.log)
+        self.file_log = None
+        if kind == "login":
+            def ask():
+                if self.soulseek_login(msg):
+                    set_status(c.status, "Soulseek login saved - press Download (or Check) again", "success")
+            QTimer.singleShot(50, ask)
+
+    # ---- Download: Soulseek first, then (optionally) YouTube Music / YouTube for the rest
+    def start_slsk_pass(self, c, tracks, rest):
         m = self.mt
-        c = m.ctx
-        if self.cancelled:
-            shutil.rmtree(st.dir, ignore_errors=True)
-            for tr in st.cands:
-                if tr.status in ("checking", "downloading"):
-                    tr.status = "pending"
-                    self.update_song_row(tr)
-            self.complete_matching()
+        self.slsk_ctx = c
+        cands = self.slsk_candidates(c, m, tracks)
+        if not cands:
+            m.stages = rest
+            self.start_next_match()
             return
-        if not st.events:                    # it never got going: login, network or a ban
+        prev = {id(tr): tr.status for tr in cands}
+
+        def give_up(why):
+            if why == "cancelled":
+                self.complete_matching()
+            elif why == "login":
+                self.set_busy(False)
+                self.file_log = None
+                set_status(c.status, "Soulseek needs a login - click Soulseek login..., or pick YouTube Music under "
+                                     "'Find the songs on'", "warn")
+                c.log.add("    no login - nothing downloaded", "Warn")
+            else:
+                self._slsk_skip(c, cands, rest, "the Soulseek helper could not be installed")
+
+        def first(st):
+            if self.cancelled:
+                return self._slsk_cancel(st)
+            problem = self.slsk_problem(st)
+            if problem:
+                kind, msg = problem
+                if kind == "login" or not rest:
+                    return self.slsk_stop(c, st, prev, kind, msg)
+                c.log.add(f"    Soulseek did not work: {msg}", "Danger")
+                for tr in st.cands:
+                    tr.status = prev.get(id(tr), "pending")
+                    self.update_song_row(tr)
+                return self._slsk_skip(c, st.cands, rest, "it could not get going")
+            missed = [tr for tr in st.cands if id(tr) not in st.found]
+            if not missed:
+                return self._slsk_finish(c, [st], rest)
+            self.slsk_run(c, missed, soulseek.HARDER,
+                          lambda st2: self._slsk_finish(c, [st, st2], rest),
+                          f"> Searching harder for {len(missed)} song(s) - looser search, longer wait...")
+
+        self.slsk_ready(c, lambda: self.slsk_run(
+            c, cands, (), first,
+            f"> Looking for {len(cands)} song(s) on Soulseek - {c.slsk_q.currentText().split('  (')[0]}...\n"
+            "    searches are spaced out so Soulseek doesn't ban the account - long lists take a while"), give_up)
+
+    def _slsk_cancel(self, st):
+        import shutil
+        if st.dir:
             shutil.rmtree(st.dir, ignore_errors=True)
-            why = st.errors[-1] if st.errors else f"sockseek stopped (code {code})"
-            c.log.add(f"    Soulseek did not work: {why}", "Danger")
-            c.log.add("    Check the login (Soulseek login...) and your internet / VPN. Too many searches get an "
-                      "account banned for 30 minutes - then try again later.", "Warn")
-            for tr in st.cands:
+        for tr in st.cands:
+            if tr.status in ("checking", "downloading"):
                 tr.status = "pending"
                 self.update_song_row(tr)
-            self._slsk_skip(c, st.cands, st.rest, "it could not log in")
-            return
+        self.complete_matching()
+
+    def _slsk_skip(self, c, cands, rest, why):
+        m = self.mt
+        if rest:
+            c.log.add(f"> Soulseek skipped ({why}) - using {'YouTube Music' if rest[0] == 'ytm' else 'YouTube'} instead",
+                      "Warn")
+        else:
+            for tr in cands:
+                tr.slsk, tr.status = "missing", "missing"
+                m.missing.append(tr.file.name)
+                self.update_song_row(tr)
+        m.stages = rest
+        self.start_next_match()
+
+    def _slsk_finish(self, c, runs, rest):
+        """Move, rename, tag and quality-check what Soulseek found (both tries), then go on with the rest."""
+        import shutil
+        m = self.mt
+        if self.cancelled:
+            for st in runs:
+                if st.dir:
+                    shutil.rmtree(st.dir, ignore_errors=True)
+            return self._slsk_cancel(runs[0])
+        cands = runs[0].cands
+        found = {}
+        for st in runs:
+            found.update(st.found)
         meta, thumb, ffmpeg, run_dir = c.meta.isChecked(), c.thumb.isChecked(), self.ffmpeg, self.run.dir
-        items = [(st.rows[r], d) for r, d in sorted(st.ok.items())]
+        items = [found[id(tr)] for tr in cands if id(tr) in found and found[id(tr)][1].get("downloadPath")]
 
         def work(report):
             import os
@@ -1861,7 +1969,9 @@ class MainWindow(QMainWindow):
             return out
 
         def done(res, err):
-            shutil.rmtree(st.dir, ignore_errors=True)
+            for st in runs:
+                if st.dir:
+                    shutil.rmtree(st.dir, ignore_errors=True)
             if err:
                 c.log.add(f"    could not finish the Soulseek files: {err}", "Danger")
             res = res or []
@@ -1877,23 +1987,116 @@ class MainWindow(QMainWindow):
                 extra = f"  ({', '.join(notes)})" if notes else ""
                 c.log.add(f"    {tr.file.name}: {text}{extra}", {"suspect": "Warn", "fake": "Danger"}.get(kind, "Muted"))
                 doubtful += kind != "ok"
-            left = [tr for tr in st.cands if tr.slsk != "done"]
-            c.log.add(f"> Soulseek: {len(res)} of {len(st.cands)} song(s) downloaded"
+            left = [tr for tr in cands if tr.slsk != "done"]
+            c.log.add(f"> Soulseek: {len(res)} of {len(cands)} song(s) downloaded"
                       + (f" - {doubtful} with doubtful quality, see above" if doubtful else ""),
                       "Success" if res and not doubtful else "Warn")
-            if left and st.rest:
+            if left and rest:
                 c.log.add(f"> {len(left)} song(s) not on Soulseek - trying "
-                          f"{'YouTube Music' if st.rest[0] == 'ytm' else 'YouTube'}...", "Accent")
+                          f"{'YouTube Music' if rest[0] == 'ytm' else 'YouTube'}...", "Accent")
             elif left:
                 for tr in left:
                     tr.slsk, tr.status = "missing", "missing"
                     m.missing.append(tr.file.name)
                     self.update_song_row(tr)
-            m.stages = st.rest
+            m.stages = rest
             self.start_next_match()
 
+        if not items:
+            return done([], None)
         set_status(c.status, "Soulseek: tagging and checking the files...")
         in_thread(work, done, lambda i: set_status(c.status, f"Soulseek: tagging and checking file {i} of {len(items)}..."))
+
+    # ---- Check: what Soulseek has for each song, without downloading
+    def start_slsk_check(self, c, rest):
+        self.slsk_ctx = c
+        m = Obj(ctx=c, number=c.number.isChecked(), pad=self.get_pad(c.songs))
+        self._owned = None
+        for tr in c.songs:                       # the songs Check leaves out, marked like the YouTube Check does
+            if tr.status == "skip" or (tr.url and tr.status == "manual") or tr.mode == "sc":
+                continue
+            tr.file = self.match_file(m, tr)
+            if c.skip.isChecked() and self.match_exists(m, tr):
+                tr.status = "exists"
+                self.update_song_row(tr)
+            elif c.skip.isChecked() and self.match_owned(tr):
+                tr.status = "owned"
+                self.update_song_row(tr)
+        cands = [tr for tr in self.slsk_candidates(c, m, c.songs) if tr.mode != "sc"]
+
+        def finish(rest_songs=()):
+            if rest_songs and rest and not self.cancelled:
+                c.log.add(f"> {len(rest_songs)} song(s) not on Soulseek - checking "
+                          f"{'YouTube Music' if rest[0] == 'ytm' else 'YouTube'}...", "Accent")
+                self.start_check_queue(c, rest, songs=rest_songs)
+                return
+            self.chk = Obj(ctx=c, queue=deque(), running=0, total=0, done=0, stages=["slsk"], m=m, finished=True)
+            self.complete_check()
+
+        if not cands:
+            return finish()
+        prev = {id(tr): tr.status for tr in cands}
+
+        def give_up(why):
+            if why == "login":
+                self.set_busy(False)
+                set_status(c.status, "Soulseek needs a login - click Soulseek login...", "warn")
+            else:
+                for tr in cands:
+                    tr.status = prev.get(id(tr), "pending")
+                    self.update_song_row(tr)
+                finish()
+
+        def first(st):
+            if self.cancelled:
+                return self._slsk_check_cancel(st, prev)
+            problem = self.slsk_problem(st)
+            if problem:
+                return self.slsk_stop(c, st, prev, *problem, download=False)
+            missed = [tr for tr in st.cands if id(tr) not in st.results]
+            if not missed:
+                return show([st])
+            self.slsk_run(c, missed, soulseek.CHECK_ONLY + soulseek.HARDER, lambda st2: show([st, st2]),
+                          f"> Searching harder for {len(missed)} song(s) - looser search, longer wait...", TEMP_DIR)
+
+        def show(runs):
+            import shutil
+            results = {}
+            for st in runs:
+                results.update(st.results)
+                if st.dir:
+                    shutil.rmtree(st.dir, ignore_errors=True)
+            if self.cancelled:
+                return self._slsk_check_cancel(runs[0], prev)
+            not_found = []
+            for tr in cands:
+                res = results.get(id(tr))
+                if res:
+                    tr.src_q, tr.match_title = soulseek.describe_result(res[0])
+                    tr.status = "found-slsk"
+                    c.log.add(f"    on Soulseek: {tr.file.name}  -  {tr.src_q}, {len(res)} file(s)", "Success")
+                else:
+                    tr.status, tr.src_q, tr.match_title = "not-slsk", "", ""
+                    c.log.add(f"    not on Soulseek: {tr.file.name}", "Muted")
+                    not_found.append(tr)
+                self.update_song_row(tr)
+            finish(not_found)
+
+        self.slsk_ready(c, lambda: self.slsk_run(
+            c, cands, soulseek.CHECK_ONLY, first,
+            f"> Checking {len(cands)} song(s) on Soulseek - nothing is downloaded yet...", TEMP_DIR), give_up)
+
+    def _slsk_check_cancel(self, st, prev):
+        import shutil
+        if st.dir:
+            shutil.rmtree(st.dir, ignore_errors=True)
+        for tr in st.cands:
+            if tr.status == "checking":
+                tr.status = prev.get(id(tr), "pending")
+                self.update_song_row(tr)
+        self.set_busy(False)
+        set_status(self.slsk_ctx.status, "Check cancelled", "warn")
+        set_progress(self.slsk_ctx.bar, 0)
 
     def match_file(self, m, tr):
         name = song_name(tr)
@@ -1955,11 +2158,6 @@ class MainWindow(QMainWindow):
                     continue
                 tr.stage, tr.got, tr.video, tr.path = 0, False, "", None
                 tr.stages = self.stages_for(tr, m.stages)
-                if not tr.url and not tr.stages:       # nothing left to search (Soulseek only)
-                    tr.status = "missing"
-                    m.missing.append(song_name(tr))
-                    self.update_song_row(tr)
-                    continue
                 tr.file = self.match_file(m, tr)
                 c.log.add(f"[{m.index}/{m.total}] {tr.file.name}", "Text")
                 if c.skip.isChecked() and self.match_exists(m, tr):
@@ -1970,9 +2168,15 @@ class MainWindow(QMainWindow):
                     continue
                 if c.skip.isChecked() and self.match_owned(tr):
                     m.skipped += 1
+                    m.owned = (m.owned or 0) + 1
                     tr.status = "owned"
                     self.update_song_row(tr)
                     c.log.add("    already in your library - skipped", "Muted")
+                    continue
+                if not tr.url and not tr.stages:       # nothing left to search (Soulseek only, not found there)
+                    tr.status = "missing"
+                    m.missing.append(song_name(tr))
+                    self.update_song_row(tr)
                     continue
                 break
             m.cur = tr
@@ -2147,6 +2351,33 @@ class MainWindow(QMainWindow):
             then()
         in_thread(work, done, lambda i: set_status(c.status, f"Making AIFF files... {i} of {len(flacs)}"))
 
+    @staticmethod
+    def finish_text(m):
+        """'Done: 18 downloaded · 2 you already have · 1 not found' - short enough to fit the status line."""
+        parts = [f"{m.ok} downloaded"]
+        owned = m.owned or 0
+        if m.skipped - owned:
+            parts.append(f"{m.skipped - owned} already in the folder")
+        if owned:
+            parts.append(f"{owned} already in your library")
+        if m.missing:
+            parts.append(f"{len(m.missing)} not found")
+        if m.failed:
+            parts.append(f"{len(m.failed)} failed")
+        return "Done: " + " · ".join(parts)
+
+    @staticmethod
+    def finish_tip(c, m):
+        """One line of advice for what's left, matching where the songs were looked for."""
+        if not (m.missing or m.failed):
+            return ""
+        if m.stages == [] and not m.failed and c.source and val(c.source, MATCH_SOURCES) == ["slsk"]:
+            return ("songs not on Soulseek: pick 'Soulseek, then YouTube Music' under Find the songs on and press "
+                    "Download again, or select them and use Search... / Paste link...")
+        if c.list:
+            return "select the missing songs in the list, use Search... or Paste link..., then press Download again"
+        return "see the Log for what went wrong"
+
     def complete_matching(self):
         m = self.mt
         c = m.ctx
@@ -2155,8 +2386,6 @@ class MainWindow(QMainWindow):
             self.post_aiff(c, m.files, self.complete_matching)
             return
         self.set_busy(False)
-        skipped = f", {m.skipped} already there" if m.skipped else ""
-        failed = f", {len(m.failed)} failed" if m.failed else ""
         if self.cancelled:
             set_status(c.status, f"Cancelled ({m.ok} downloaded)", "warn")
             set_progress(c.bar, 0)
@@ -2165,8 +2394,7 @@ class MainWindow(QMainWindow):
                     tr.status = "pending"
                     self.update_song_row(tr)
         elif m.missing or m.failed:
-            hint = " - select them below and use Search... or Paste link..., then press Download again" if c.list else " - see log"
-            set_status(c.status, f"{m.ok} of {m.total} downloaded{skipped}, {len(m.missing)} not found{failed}{hint}", "warn")
+            set_status(c.status, self.finish_text(m), "warn")
             set_progress(c.bar, 100, "warn")
             c.log.add("")
             if m.missing:
@@ -2177,10 +2405,14 @@ class MainWindow(QMainWindow):
                 c.log.add("=== Download failed ===", "Danger")
                 for x in m.failed:
                     c.log.add(f"  - {x}", "Danger")
+            tip = self.finish_tip(c, m)
+            if tip:
+                c.log.add(f"Tip: {tip}", "Accent")
+                c.status.setToolTip(tip)
             if c.list:
                 self.show_song_view(c, True)
         else:
-            set_status(c.status, f"Done - {m.ok} of {m.total} downloaded{skipped}", "success")
+            set_status(c.status, self.finish_text(m), "success")
             set_progress(c.bar, 100, "success")
         if c.unread and not self.cancelled:
             set_status(c.status, f"{c.unread} song(s) of the list could not be read - press Download again in a "
@@ -2236,13 +2468,18 @@ class MainWindow(QMainWindow):
                 self.set_busy(False)
                 self.show_song_view(c, False)
                 return
-            self.start_check_queue(c, val(c.source, MATCH_SOURCES))
+            stages = val(c.source, MATCH_SOURCES)
+            if stages and stages[0] == "slsk":
+                self.start_slsk_check(c, list(stages[1:]))
+            else:
+                self.start_check_queue(c, stages)
         self.import_songs(c, then)
 
-    def start_check_queue(self, c, stages):
+    def start_check_queue(self, c, stages, songs=None):
+        """songs: only these (after a Soulseek Check: the ones Soulseek doesn't have)."""
         m = Obj(ctx=c, number=c.number.isChecked(), pad=self.get_pad(c.songs))
         q = deque()
-        for tr in c.songs:
+        for tr in (c.songs if songs is None else songs):
             if tr.mode != "sc":   # SoundCloud names are only known after their scan
                 tr.file = self.match_file(m, tr)
                 if c.skip.isChecked() and self.match_exists(m, tr):
@@ -2468,15 +2705,27 @@ class MainWindow(QMainWindow):
                 text += f", {n['exists']} already in folder"
             fix = " - fix the red ones with Search... / Paste link..., then press Download"
         else:
-            open_n = n.get("missing", 0)
-            text = f"Check: {n.get('found', 0)} on YouTube Music"
-            if n.get("found-yt"):
-                text += f", {n['found-yt']} only on YouTube (check them)"
+            stages = val(c.source, MATCH_SOURCES) or []
+            slsk_only = stages == ["slsk"]
+            open_n = n.get("missing", 0) + (n.get("not-slsk", 0) if slsk_only else 0)
+            parts = []
+            if "slsk" in stages:
+                parts.append(f"{n.get('found-slsk', 0)} on Soulseek")
+            if not slsk_only:
+                if n.get("found") or "slsk" not in stages:
+                    parts.append(f"{n.get('found', 0)} on YouTube Music")
+                if n.get("found-yt"):
+                    parts.append(f"{n['found-yt']} only on YouTube (check them)")
+            if slsk_only and n.get("not-slsk"):
+                parts.append(f"{n['not-slsk']} not on Soulseek")
             if n.get("missing"):
-                text += f", {n['missing']} not found"
-            if n.get("exists"):
-                text += f", {n['exists']} already in folder"
-            fix = " - fix them with Search... / Paste link..., then press Download"
+                parts.append(f"{n['missing']} not found")
+            have = n.get("exists", 0) + n.get("owned", 0)
+            if have:
+                parts.append(f"{have} you already have")
+            text = "Check: " + " · ".join(parts)
+            fix = (" - for those, try 'Soulseek, then YouTube Music'" if slsk_only and n.get("not-slsk")
+                   else " - fix them with Search... / Paste link..., then press Download")
         if c.unread:
             text = f"{c.unread} song(s) COULD NOT BE READ - press Check again in a minute. " + text
         if open_n or c.unread:

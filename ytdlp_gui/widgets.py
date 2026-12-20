@@ -4,7 +4,7 @@ from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtCore import QPointF
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel,
-                               QLineEdit, QPlainTextEdit, QProgressBar, QPushButton, QSizePolicy, QTableWidget,
+                               QLineEdit, QPlainTextEdit, QProgressBar, QPushButton, QSizePolicy, QSlider, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from .theme import qc
@@ -434,7 +434,8 @@ class Marquee(QWidget):
         f.setFamily(mono_family())
         f.setPixelSize(12)
         p.setFont(f)
-        unit = self.text + "   ///   "
+        from .theme import theme_name
+        unit = self.text + ("   \u2726   " if theme_name() == "space" else "   ///   ")
         w = max(1, p.fontMetrics().horizontalAdvance(unit))
         if self.x <= -w:
             self.x += w
@@ -580,3 +581,108 @@ def media_icon(kind, color, size=18):
         p.drawRect(QRectF(s * 0.19, s * 0.2, s * 0.13, s * 0.6))
     p.end()
     return QIcon(pm)
+
+
+class SeekSlider(QSlider):
+    """Horizontal slider that jumps to where you click and then follows the drag (a plain QSlider only moves
+    a page at a time when you click beside the knob). In the dark Space look it draws itself: a thin track,
+    a cyan -> violet -> pink glowing fill and a small soft knob that grows a little under the mouse."""
+
+    PAD = 7                     # room for the knob at both ends (Space look)
+
+    def __init__(self, maximum=1000):
+        super().__init__(Qt.Horizontal)
+        self.setRange(0, maximum)
+        self.setCursor(Qt.PointingHandCursor)
+        from .theme import theme_name
+        self.custom = theme_name() == "space"
+        self._hover = False
+        if self.custom:
+            self.setFixedHeight(20)
+            self.setAttribute(Qt.WA_Hover)
+
+    def _value_at(self, x):
+        lo, hi = self.minimum(), self.maximum()
+        if self.custom:
+            span = max(1.0, self.width() - 2 * self.PAD)
+            return lo + round(max(0.0, min(1.0, (x - self.PAD) / span)) * (hi - lo))
+        from PySide6.QtWidgets import QStyle, QStyleOptionSlider
+        opt = QStyleOptionSlider()
+        self.initStyleOption(opt)
+        st = self.style()
+        gr = st.subControlRect(QStyle.CC_Slider, opt, QStyle.SC_SliderGroove, self)
+        hr = st.subControlRect(QStyle.CC_Slider, opt, QStyle.SC_SliderHandle, self)
+        return QStyle.sliderValueFromPosition(lo, hi, int(x - gr.x() - hr.width() / 2), max(1, gr.width() - hr.width()))
+
+    def mousePressEvent(self, e):
+        if e.button() != Qt.LeftButton or not self.isEnabled():
+            return super().mousePressEvent(e)
+        self.setSliderDown(True)                     # emits sliderPressed
+        self.setValue(self._value_at(e.position().x()))
+        self.sliderMoved.emit(self.value())
+        e.accept()
+
+    def mouseMoveEvent(self, e):
+        if self.isSliderDown():
+            self.setValue(self._value_at(e.position().x()))
+            self.sliderMoved.emit(self.value())
+            e.accept()
+        else:
+            super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if self.isSliderDown() and e.button() == Qt.LeftButton:
+            self.setSliderDown(False)                # emits sliderReleased
+            e.accept()
+        else:
+            super().mouseReleaseEvent(e)
+
+    def event(self, e):
+        from PySide6.QtCore import QEvent
+        if e.type() in (QEvent.HoverEnter, QEvent.HoverLeave):
+            self._hover = e.type() == QEvent.HoverEnter
+            self.update()
+        return super().event(e)
+
+    def paintEvent(self, e):
+        if not self.custom:
+            return super().paintEvent(e)
+        from PySide6.QtGui import QLinearGradient, QRadialGradient
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        w, h = self.width(), self.height()
+        x0, x1, cy = self.PAD, w - self.PAD, h / 2
+        on = self.isEnabled()
+        p.setBrush(QColor(255, 255, 255, 26 if on else 14))
+        p.drawRoundedRect(QRectF(x0, cy - 1.5, x1 - x0, 3), 1.5, 1.5)
+        span = self.maximum() - self.minimum()
+        frac = (self.value() - self.minimum()) / span if span else 0.0
+        fx = x0 + frac * (x1 - x0)
+        if not on:
+            return
+        g = QLinearGradient(x0, 0, x1, 0)                   # colours stay in place; the fill reveals them
+        g.setColorAt(0, QColor("#7CE3F2"))
+        g.setColorAt(0.55, QColor("#9C8CFF"))
+        g.setColorAt(1, QColor("#FF9BE0"))
+        if fx > x0:
+            glow = QLinearGradient(g)
+            p.setOpacity(0.28)
+            p.setBrush(glow)
+            p.drawRoundedRect(QRectF(x0 - 1, cy - 3.5, fx - x0 + 2, 7), 3.5, 3.5)
+            p.setOpacity(1.0)
+            p.setBrush(g)
+            p.drawRoundedRect(QRectF(x0, cy - 1.5, fx - x0, 3), 1.5, 1.5)
+        big = self._hover or self.isSliderDown()
+        r = 5.5 if big else 4.2
+        halo = QRadialGradient(fx, cy, r * 2.6)
+        c = QColor("#BFF6FF")
+        c.setAlpha(110 if big else 70)
+        halo.setColorAt(0, c)
+        c2 = QColor(c)
+        c2.setAlpha(0)
+        halo.setColorAt(1, c2)
+        p.setBrush(halo)
+        p.drawEllipse(QPointF(fx, cy), r * 2.6, r * 2.6)
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawEllipse(QPointF(fx, cy), r, r)

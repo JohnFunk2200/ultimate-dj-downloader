@@ -389,12 +389,21 @@ def draw_logo(p: QPainter, x: float, y: float, size: float, theme_colors: bool =
 
 
 def app_icon() -> QIcon:
+    """Window icon. On macOS it is also the Dock icon, so there it keeps Apple's margin (824 px shape on a
+    1024 px canvas) to sit at the same size as other apps' icons."""
+    import sys
+    from .appicon import draw_app_icon
+    mac = sys.platform == "darwin"
     icon = QIcon()
     for s in (16, 24, 32, 48, 64, 128, 256, 512):
         pm = QPixmap(s, s)
         pm.fill(Qt.transparent)
         p = QPainter(pm)
-        draw_logo(p, 0, 0, s)
+        if mac:
+            pad = s * 100 / 1024
+            draw_app_icon(p, pad, pad, s - 2 * pad, shadow=s >= 64)
+        else:
+            draw_app_icon(p, 0, 0, s)
         p.end()
         icon.addPixmap(pm)
     return icon
