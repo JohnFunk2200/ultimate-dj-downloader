@@ -8,8 +8,8 @@ Colors live in C (looked up by name everywhere, e.g. qc("Accent")); use_theme() 
 
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFontDatabase, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QFontDatabase, QIcon, QPainter, QPixmap
 
 from .paths import IS_MAC, IS_WIN, TEMP_DIR
 
@@ -383,35 +383,9 @@ QMessageBox QLabel {{ color: {c['Text']}; }}
 
 
 def draw_logo(p: QPainter, x: float, y: float, size: float, theme_colors: bool = True) -> None:
-    """Tile with a download arrow, in the look's colors."""
-    k = size / 30.0
-    p.save()
-    p.setRenderHint(QPainter.Antialiasing)
-    path = QPainterPath()
-    rad = {"y2k": 9, "space": 8}.get(T["name"], 8) * k
-    path.addRoundedRect(QRectF(x, y, size, size), rad, rad)
-    if T["name"] == "y2k":
-        g = QLinearGradient(x, y, x, y + size)
-        g.setColorAt(0, QColor("#FFC2F1"))
-        g.setColorAt(0.5, QColor("#FF4FD8"))
-        g.setColorAt(1, QColor("#9B6BFF"))
-        p.fillPath(path, g)
-    elif T["name"] == "space":
-        g = QLinearGradient(x, y, x + size, y + size)
-        g.setColorAt(0, QColor("#8EEBF7"))
-        g.setColorAt(1, QColor("#B39CFF"))
-        p.fillPath(path, g)
-    else:
-        p.fillPath(path, QColor(C["Accent"]))
-    pen = QPen(QColor(C["OnAccent"]), 2.4 * k)
-    pen.setCapStyle(Qt.RoundCap)
-    pen.setJoinStyle(Qt.RoundJoin)
-    p.setPen(pen)
-    pt = lambda a, b: QPointF(x + a * k, y + b * k)  # noqa: E731
-    p.drawLine(pt(15, 7), pt(15, 20))
-    p.drawPolyline([pt(9.5, 15), pt(15, 20.5), pt(20.5, 15)])
-    p.drawLine(pt(8, 24), pt(22, 24))
-    p.restore()
+    """The app icon (vinyl + download arrow), the same in every look. See appicon.py."""
+    from .appicon import draw_app_icon
+    draw_app_icon(p, x, y, size)
 
 
 def app_icon() -> QIcon:
