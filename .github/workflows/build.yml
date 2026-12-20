@@ -1,15 +1,54 @@
 # Builds the Windows installer and the macOS apps on GitHub's computers.
-#  - Run it by hand: Actions tab -> "Build" -> "Run workflow"  (files appear under the run's "Artifacts")
-#  - Or push a version tag (git tag v3.0.0 && git push --tags) to also publish a GitHub Release with the files.
+#  - Automatic release: push to main with a new __version__ in ytdlp_gui/__init__.py (e.g. 3.1.0 -> 3.1.1).
+#    This workflow then builds everything and publishes the GitHub Release + tag v3.1.1 itself.
+#    Pushes that don't change the version don't build anything.
+#  - A version tag pushed by hand (git tag v3.2.0 && git push --tags) still builds and releases too.
+#  - Test build without a release: Actions tab -> "Build" -> "Run workflow" (files under the run's "Artifacts").
 name: Build
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
+    paths: ["ytdlp_gui/__init__.py"]     # only checked for branch pushes; tag pushes always run
   workflow_dispatch:
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0                  # with tags, to see if this version was released already
+      - id: v
+        name: Is this a new version?
+        shell: bash
+        run: |
+          ver=$(sed -n 's/^__version__ = "\([^"]*\)".*/\1/p' ytdlp_gui/__init__.py)
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            tag="${GITHUB_REF#refs/tags/}"
+            release=true
+          elif [[ "$GITHUB_EVENT_NAME" == push ]] && ! git rev-parse -q --verify "refs/tags/v$ver" >/dev/null; then
+            tag="v$ver"
+            release=true
+          else
+            tag="v$ver"
+            release=false
+          fi
+          echo "version $ver, tag $tag, release $release"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: version
+    if: needs.version.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -49,8 +88,8 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/')
+    needs: [version, build]
+    if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -61,5 +100,7 @@ jobs:
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ needs.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}     # makes the tag on this commit when it doesn't exist yet
           files: out/*
           generate_release_notes: true

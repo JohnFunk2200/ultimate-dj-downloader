@@ -118,9 +118,11 @@ python run.py
 
 **Easiest (builds Windows and Mac without needing a Mac):** put this folder in a GitHub repository, then
 
-* Actions tab → **Build** → **Run workflow**. The files appear under the run's *Artifacts*, or
-* create a version tag to also publish a GitHub Release with all three files:
-  `git tag v3.0.0` then `git push --tags`. Bump `__version__` in `ytdlp_gui/__init__.py` first.
+* **Release:** raise `__version__` in `ytdlp_gui/__init__.py` (e.g. 3.1.0 → 3.1.1) and push to `main`. GitHub then
+  builds all three files and publishes the GitHub Release with the tag `v3.1.1` by itself (about 10 minutes).
+  Pushes that don't change the version build nothing. Pushing a version tag by hand (`git tag v3.2.0`,
+  `git push --tags`) still works too.
+* **Test build, no release:** Actions tab → **Build** → **Run workflow**. The files appear under the run's *Artifacts*.
 
 **On your own computer** (it builds only for the system you're on):
 
