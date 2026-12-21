@@ -47,8 +47,14 @@ Logs are stored in the same `yt-dlp-gui` folder, and settings in `%APPDATA%\yt-d
   background, fonts, buttons, intro and sidebar music visualizer. Space's visualizer works like the old iTunes one
   (Magnetosphere): glowing particles orbit invisible charges that listen to the bass, mids and highs, leaving light
   trails. (Older settings with the removed Hacker, Blade Runner or Classic looks open in Space.)
-* While a Library track is loaded, a small player sits under the visualizer: pause, skip and scrub from any page;
-  click the title to jump to the Library. Timeline and volume bars jump to wherever you click.
+  Bass hits blast the particles apart (with a faint shockwave), hard hits make the swirl change direction, and
+  louder music makes everything faster with longer trails.
+* In Space the background drifts slowly forward through the stars, with a shooting star now and then (every
+  18-45 s). It only moves while the app is the active window; turn it off in the music menu ("Moving space
+  background").
+* While a Library track is loaded, a small player with the track's cover art sits under the visualizer: pause,
+  skip and scrub from any page; click the cover or title to jump to the Library. Timeline and volume bars jump to
+  wherever you click.
 * One **Download** page: paste or drop anything in the bar at the top; the page switches to the right service's
   settings by itself (the YouTube / SoundCloud / Spotify / TIDAL buttons show a service's settings directly).
 * The boot intro can be turned off in the music menu. A click or any key skips it.

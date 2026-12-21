@@ -943,33 +943,50 @@ class LibraryPage(QWidget):
 
 class MiniPlayer(QFrame):
     """'Now playing' strip under the sidebar visualizer while a Library track is loaded, so it can be
-    paused, skipped and scrubbed from any page. Click the title to jump to the Library."""
+    paused, skipped and scrubbed from any page. Shows the track's cover art (or the app logo when it has
+    none). Click the cover or the title to jump to the Library."""
+
+    COVER = 46
 
     def __init__(self, page):
         super().__init__()
         self.page = page
         self.seeking = False
+        self.cover_for = None
         self.setObjectName("card")
         v = QVBoxLayout(self)
-        v.setContentsMargins(10, 7, 10, 6)
-        v.setSpacing(2)
+        v.setContentsMargins(10, 8, 10, 6)
+        v.setSpacing(3)
+        self.cover = QLabel()
+        self.cover.setFixedSize(self.COVER, self.COVER)
+        self.cover.setCursor(Qt.PointingHandCursor)
+        self.cover.setToolTip("Show the Library")
         self.title = ElidedLabel("", "small")
         self.title.setCursor(Qt.PointingHandCursor)
         self.title.setToolTip("Show the Library")
-        self.title.mousePressEvent = lambda e: page.win.show_page("lib")
-        v.addWidget(self.title)
-        self.seek = SeekSlider(1000)
-        v.addWidget(self.seek)
+        for wdg in (self.cover, self.title):
+            wdg.mousePressEvent = lambda e: page.win.show_page("lib")
         self.time = label("0:00 / 0:00", "small")
         self.time.setMinimumWidth(self.time.fontMetrics().horizontalAdvance("00:00 / 00:00") + 4)
+        info = QVBoxLayout()
+        info.setSpacing(1)
+        info.addStretch(1)
+        info.addWidget(self.title)
+        info.addWidget(self.time)
+        info.addStretch(1)
+        top = hbox(self.cover, spacing=9)
+        top.addLayout(info, 1)
+        v.addLayout(top)
+        self.seek = SeekSlider(1000)
+        v.addWidget(self.seek)
         ic = {k: media_icon(k, qc("Text").name(), 14) for k in ("prev", "next", "play", "pause")}
         self.icons = ic
-        self.b_prev, self.b_play, self.b_next = (button("", "ghost", w=28, h=26) for _ in range(3))
+        self.b_prev, self.b_play, self.b_next = (button("", "ghost", w=34, h=26) for _ in range(3))
         for b, k, tip in ((self.b_prev, "prev", "Previous track"), (self.b_play, "pause", "Play / pause"),
                           (self.b_next, "next", "Next track")):
             b.setIcon(ic[k])
             b.setToolTip(tip)
-        v.addLayout(hbox(self.time, "stretch", self.b_prev, self.b_play, self.b_next, spacing=2))
+        v.addLayout(hbox("stretch", self.b_prev, self.b_play, self.b_next, "stretch", spacing=6))
         self.b_prev.clicked.connect(lambda: page.step(-1))
         self.b_next.clicked.connect(lambda: page.step(1))
         self.b_play.clicked.connect(page.toggle_play)
@@ -981,15 +998,62 @@ class MiniPlayer(QFrame):
         self.seeking = False
         self.page.do_seek(self.seek.value())
 
+    def _rounded(self, src):
+        """Cover scaled to fill the square (cropped, not squashed), rounded corners, sharp on Retina."""
+        from PySide6.QtGui import QPainter, QPainterPath, QPixmap
+        dpr = self.devicePixelRatioF()
+        n = int(self.COVER * dpr)
+        out = QPixmap(n, n)
+        out.fill(Qt.transparent)
+        p = QPainter(out)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        clip = QPainterPath()
+        clip.addRoundedRect(0, 0, n, n, 9 * dpr, 9 * dpr)
+        p.setClipPath(clip)
+        if src is None:
+            from .appicon import draw_app_icon
+            draw_app_icon(p, 0, 0, n)
+        else:
+            sc = src.scaled(n, n, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+            p.drawPixmap((n - sc.width()) // 2, (n - sc.height()) // 2, sc)
+        p.end()
+        out.setDevicePixelRatio(dpr)
+        return out
+
+    def _load_cover(self, path):
+        """Read the embedded picture in the background (big FLACs can take a moment)."""
+        self.cover_for = path
+        self.cover.setPixmap(self._rounded(None))
+
+        def work(_):
+            from .library import read_cover
+            data, _mime = read_cover(path)
+            return data
+
+        def done(data, err):
+            if self.cover_for != path:
+                return                               # another track started meanwhile
+            if data and not err:
+                from PySide6.QtGui import QPixmap
+                pm = QPixmap()
+                if pm.loadFromData(data):
+                    self.cover.setPixmap(self._rounded(pm))
+        in_thread(work, done)
+
     def sync(self):
         pg = self.page
         if not pg.playing_path:
             self.hide()
+            self.cover_for = None
             return
         p = pg.player
+        if self.cover_for != pg.playing_path:
+            self._load_cover(pg.playing_path)
         name = pg.now_name()
         if self.title.text() != name:
             self.title.setText(name)
+            self.title.setToolTip(name)
         dur, pos = p.duration, p.position
         if dur and not self.seeking:
             self.seek.setValue(int(min(1.0, pos / dur) * 1000))

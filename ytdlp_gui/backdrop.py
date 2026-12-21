@@ -18,7 +18,7 @@ from .theme import C, THEMES, theme_name
 def _c(v, a=None):
     q = QColor(v)
     if a is not None:
-        q.setAlpha(int(a))
+        q.setAlpha(max(0, min(255, int(a))))
     return q
 
 
@@ -34,8 +34,8 @@ def _star(p, x, y, r, color):
     p.fillPath(path, color)
 
 
-def render_backdrop(name, w, h, seed=7):
-    """The background picture for a look, at w x h."""
+def render_backdrop(name, w, h, seed=7, moving=False):
+    """The background picture for a look, at w x h. moving: Space without its near stars (drawn live on top)."""
     pal = THEMES[name]["colors"]
     pm = QPixmap(max(1, w), max(1, h))
     pm.fill(_c(pal["Bg"]))
@@ -44,7 +44,7 @@ def render_backdrop(name, w, h, seed=7):
     rnd = random.Random(seed)
 
     if name == "space":
-        _paint_space(p, w, h, rnd)
+        _paint_space(p, w, h, rnd, moving)
 
     elif name == "y2k":
         g = QLinearGradient(0, 0, 0, h)
@@ -89,7 +89,7 @@ def render_backdrop(name, w, h, seed=7):
     return pm
 
 
-def _paint_space(p, w, h, rnd):
+def _paint_space(p, w, h, rnd, moving=False):
     """Deep space: a soft nebula band, dust lanes, a field of stars and a few bright ones with light spikes."""
     g = QLinearGradient(0, 0, w, h)
     g.setColorAt(0, _c("#0B1644"))
@@ -162,14 +162,14 @@ def _paint_space(p, w, h, rnd):
     p.drawImage(QRectF(0, 0, w, h), neb)
     p.restore()
 
-    # stars
+    # stars (with a moving background only the faint far-away ones: the near ones are animated on top)
     p.setPen(Qt.NoPen)
-    for _ in range(int(w * h / 1500)):
+    for _ in range(int(w * h / (3000 if moving else 1500))):
         x, y = rnd.uniform(0, w), rnd.uniform(0, h)
         p.setBrush(_c(rnd.choice(["#FFFFFF", "#DCE8FF", "#CFF6FF"]), rnd.randint(50, 190)))
         r = rnd.choice((0.5, 0.7, 0.9, 1.1))
         p.drawEllipse(QPointF(x, y), r, r)
-    for _ in range(int(w * h / 70000) + 3):
+    for _ in range(0 if moving else int(w * h / 70000) + 3):
         x, y, r = rnd.uniform(0, w), rnd.uniform(0, h), rnd.uniform(1.1, 1.6)
         rg = QRadialGradient(x, y, r * 4)
         rg.setColorAt(0, _c("#E8F4FF", 90))
@@ -206,18 +206,143 @@ def _paint_space(p, w, h, rnd):
     p.fillRect(0, 0, w, h, vg)
 
 
+class SpaceDrift:
+    """The Space look in motion: you drift slowly forward through a star field (stars come out of a vanishing
+    point, grow and brighten as they pass), the nebula behind sways a few pixels, and now and then a shooting
+    star crosses the sky. Kept slow and sparse on purpose - it should feel like breathing, not like a screensaver."""
+
+    PAN = 24                    # how far the nebula may sway (px); it is painted this much bigger on each side
+
+    def __init__(self, w, h):
+        self.w, self.h = w, h
+        self.r = random.Random(17)
+        self.vx, self.vy = w * 0.58, h * 0.42                       # where we are heading
+        self.stars = [self._star(True) for _ in range(max(60, int(w * h / 4400)))]
+        self.shooting = None
+        self.next_shot = self.r.uniform(6, 18)                      # first one comes soon, then every 18-45 s
+        self.t = 0.0
+
+    def _star(self, anywhere=False):
+        r = self.r
+        return [r.uniform(-1.3, 1.3), r.uniform(-1.3, 1.3), r.uniform(0.12, 1.0) if anywhere else 1.0,
+                r.uniform(0, 6.28), r.choice(("#FFFFFF", "#DCE8FF", "#CFF6FF", "#FFE9F6"))]
+
+    def step(self, dt):
+        self.t += dt
+        speed = 0.027                                               # z units per second: ~35 s per star
+        for s in self.stars:
+            s[2] -= speed * dt
+            x, y = self._proj(s)
+            if s[2] <= 0.06 or not (-20 < x < self.w + 20 and -20 < y < self.h + 20):
+                s[:] = self._star()
+        self.next_shot -= dt
+        if self.shooting is None and self.next_shot <= 0:
+            r = self.r
+            x, y = r.uniform(self.w * 0.15, self.w * 0.95), r.uniform(self.h * 0.03, self.h * 0.45)
+            ang = math.radians(r.choice((r.uniform(150, 165), r.uniform(15, 30))))   # shallow, left or right
+            self.shooting = dict(x=x, y=y, dx=math.cos(ang), dy=math.sin(ang), age=0.0, life=r.uniform(0.7, 1.1),
+                                 v=r.uniform(650, 900), tail=r.uniform(110, 190))
+            self.next_shot = r.uniform(18, 45)
+        if self.shooting:
+            self.shooting["age"] += dt
+            if self.shooting["age"] > self.shooting["life"]:
+                self.shooting = None
+
+    def _proj(self, s):
+        return self.vx + s[0] / s[2] * self.w * 0.32, self.vy + s[1] / s[2] * self.h * 0.32
+
+    def pan(self):
+        """Slow sway of the nebula (a Lissajous loop of a few minutes)."""
+        return (self.PAN * math.sin(self.t / 47.0), self.PAN * 0.6 * math.sin(self.t / 61.0 + 1.3))
+
+    def paint(self, p):
+        p.setPen(Qt.NoPen)
+        for s in self.stars:
+            x, y = self._proj(s)
+            near = 1.0 - s[2]
+            born = min(1.0, (1.0 - s[2]) / 0.12)                     # fade in as it appears
+            a = (40 + 210 * near ** 1.5) * born * (0.85 + 0.15 * math.sin(self.t * 1.7 + s[3]))
+            r = 0.45 + 1.5 * near ** 1.4
+            if near > 0.72:                                          # the nearest ones get a soft halo
+                rg = QRadialGradient(x, y, r * 4.5)
+                rg.setColorAt(0, _c(s[4], a * 0.35))
+                rg.setColorAt(1, _c(s[4], 0))
+                p.setBrush(rg)
+                p.drawEllipse(QPointF(x, y), r * 4.5, r * 4.5)
+            p.setBrush(_c(s[4], a))
+            p.drawEllipse(QPointF(x, y), r, r)
+        sh = self.shooting
+        if sh:
+            k = sh["age"] / sh["life"]
+            fade = min(1.0, k / 0.15) * min(1.0, (1 - k) / 0.35)
+            hx, hy = sh["x"] + sh["dx"] * sh["v"] * sh["age"], sh["y"] + sh["dy"] * sh["v"] * sh["age"]
+            tx, ty = hx - sh["dx"] * sh["tail"], hy - sh["dy"] * sh["tail"]
+            g = QLinearGradient(hx, hy, tx, ty)
+            g.setColorAt(0, _c("#FFFFFF", 230 * fade))
+            g.setColorAt(0.25, _c("#CFF6FF", 120 * fade))
+            g.setColorAt(1, _c("#9C8CFF", 0))
+            p.setPen(QPen(g, 1.6, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(hx, hy), QPointF(tx, ty))
+            p.setPen(Qt.NoPen)
+            rg = QRadialGradient(hx, hy, 7)
+            rg.setColorAt(0, _c("#FFFFFF", 200 * fade))
+            rg.setColorAt(1, _c("#CFF6FF", 0))
+            p.setBrush(rg)
+            p.drawEllipse(QPointF(hx, hy), 7, 7)
+
+
 class Backdrop(QWidget):
-    """Window background: the look's painted picture (cached per size)."""
+    """Window background: the look's painted picture (cached per size). In the Space look it can move
+    (SpaceDrift): 20 frames a second while the app is the active window, paused otherwise."""
 
     def __init__(self):
         super().__init__()
         self._pm = None
         self.setAttribute(Qt.WA_StyledBackground, False)
+        self.moving = False
+        self.drift = None
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._tick)
+        self._last = None
+
+    def set_moving(self, on):
+        self.moving = bool(on) and theme_name() == "space"
+        self._pm, self.drift = None, None
+        if self.moving:
+            self.timer.start(50)
+        else:
+            self.timer.stop()
+        self.update()
+
+    def _tick(self):
+        import time
+        win = self.window()
+        now = time.perf_counter()
+        dt = min(0.1, now - self._last) if self._last else 0.05
+        self._last = now
+        if not self.isVisible() or not win or win.isMinimized() or not win.isActiveWindow():
+            self._last = None                      # paused: don't jump ahead when it comes back
+            return
+        if self.drift:
+            self.drift.step(dt)
+            self.update()
 
     def paintEvent(self, e):
         name = theme_name()
+        w, h = self.width(), self.height()
+        if self.moving:
+            pad = SpaceDrift.PAN
+            if self._pm is None or self._pm.width() != w + 2 * pad or self._pm.height() != h + 2 * pad:
+                self._pm = render_backdrop(name, w + 2 * pad, h + 2 * pad, moving=True)
+                self.drift = SpaceDrift(w, h)
+            p = QPainter(self)
+            ox, oy = self.drift.pan()
+            p.drawPixmap(QPointF(-pad + ox, -pad + oy), self._pm)
+            p.setRenderHint(QPainter.Antialiasing)
+            self.drift.paint(p)
+            return
         if self._pm is None or self._pm.size() != self.size():
-            self._pm = render_backdrop(name, self.width(), self.height())
+            self._pm = render_backdrop(name, w, h)
         p = QPainter(self)
         if self._pm is None:
             p.fillRect(self.rect(), QColor(C["Bg"]))
@@ -229,7 +354,10 @@ class Sparks:
     """Space-look visualizer, after the old iTunes visualizer (Robert Hodgin's Magnetosphere): six invisible
     charges drift around the panel, half pulling and half pushing, each listening to a slice of the spectrum.
     About 200 glowing particles orbit them and leave fading light trails. The trails live in an image that
-    fades a little every frame and gets the particles added on top (additive light, so overlaps glow)."""
+    fades a little every frame and gets the particles added on top (additive light, so overlaps glow).
+    Bass hits blast the particles away from the bass charge (with a faint shockwave ring), hard hits flip the
+    bass charges between pull and push so the swirl changes direction, and the louder the music, the faster the
+    charges circle, the freer the particles fly and the longer their trails."""
 
     COUNT = 200
 
@@ -247,6 +375,9 @@ class Sparks:
         self.buf.fill(Qt.transparent)
         self.dpr = dpr
         self.sprites = {}
+        self.phase = 0.0
+        self.prev_beat = 0.0
+        self.rings = []             # shockwaves: [x, y, age 0..1, power]
 
     def sprite(self, i):
         """Soft glow dot for band i, cyan (bass) -> violet -> pink (highs); drawn once, stamped every frame."""
@@ -276,12 +407,32 @@ class Sparks:
 
     def step(self, lv, beat, t):
         W, H = self.w, self.h
+        energy = sum(lv) / max(1, len(lv))
+        bass = sum(lv[:4]) / 4 if len(lv) >= 4 else energy
+        self.phase += 1.0 + 3.5 * energy                       # the charges circle faster when it's busy
+        onset = beat >= 0.999 and self.prev_beat < 0.9         # the analyser sets beat to 1.0 on a hit
+        self.prev_beat = beat
         for i, n in enumerate(self.nodes):
-            n["x"] = W / 2 + math.sin(t * n["fx"] + n["ph"]) * W * n["ax"]
-            n["y"] = H / 2 + math.cos(t * n["fy"] + n["ph"] * 1.3) * H * n["ay"]
+            n["x"] = W / 2 + math.sin(self.phase * n["fx"] + n["ph"]) * W * n["ax"]
+            n["y"] = H / 2 + math.cos(self.phase * n["fy"] + n["ph"] * 1.3) * H * n["ay"]
             seg = lv[n["b0"]:n["b1"]] or [0.0]
             v = sum(seg) / len(seg)
-            n["s"] = 0.15 + 1.6 * v * v + 0.8 * beat * (1 if i < 2 else 0.3)
+            n["s"] = 0.15 + 2.2 * v * v + 1.2 * beat * (1 if i < 2 else 0.3)
+        if onset:                                              # bass hit: blast from the strongest bass charge
+            c = max(self.nodes[:2], key=lambda n: n["s"])
+            power = 2.0 + 7.0 * bass
+            for p in self.parts:
+                dx, dy = p[0] - c["x"], p[1] - c["y"]
+                d = math.hypot(dx, dy) + 1e-3
+                k = power * math.exp(-d / 55.0) + 0.6 * bass
+                p[2] += dx / d * k
+                p[3] += dy / d * k * 0.7
+            if bass > 0.45:                                    # hard hit: pull <-> push, the swirl turns around
+                for n in self.nodes[:2]:
+                    n["sign"] = -n["sign"]
+            self.rings.append([c["x"], c["y"], 0.0, power])
+        cap = 3.0 + 5.0 * energy + 3.0 * beat
+        damp = min(0.975, 0.94 + 0.035 * energy)              # less friction when loud: they fly further
         nodes = [(n["x"], n["y"], n["sign"] * n["s"] * 9.0) for n in self.nodes]
         for p in self.parts:
             x, y, vx, vy = p[0], p[1], p[2], p[3]
@@ -300,16 +451,26 @@ class Sparks:
                 ay += (14 - y) * 0.02
             elif y > H - 14:
                 ay -= (y - (H - 14)) * 0.02
-            vx, vy = (vx + ax) * 0.94, (vy + ay) * 0.94
+            vx, vy = (vx + ax) * damp, (vy + ay) * damp
             sp = math.hypot(vx, vy)
-            if sp > 3.0:
-                vx, vy = vx * 3.0 / sp, vy * 3.0 / sp
+            if sp > cap:
+                vx, vy = vx * cap / sp, vy * cap / sp
             p[0], p[1], p[2], p[3] = min(W - 2, max(2, x + vx)), min(H - 2, max(2, y + vy)), vx, vy
         q = QPainter(self.buf)
         q.setRenderHint(QPainter.SmoothPixmapTransform)
         q.setCompositionMode(QPainter.CompositionMode_DestinationIn)      # trails fade a little every frame
-        q.fillRect(QRectF(0, 0, W, H), QColor(0, 0, 0, 200))
+        q.fillRect(QRectF(0, 0, W, H), QColor(0, 0, 0, min(232, 200 + int(32 * energy))))   # louder: longer trails
         q.setCompositionMode(QPainter.CompositionMode_Plus)
+        for ring in self.rings:                                           # shockwaves
+            x, y, age, power = ring
+            rr = 6 + age * (30 + 6 * power)
+            q.setOpacity(1.0)
+            q.setPen(QPen(QColor(255, 155, 224, int(110 * (1 - age))), 1.4))
+            q.setBrush(Qt.NoBrush)
+            q.drawEllipse(QPointF(x, y), rr, rr * 0.8)
+            ring[2] += 0.09
+        self.rings = [r for r in self.rings if r[2] < 1.0]
+        q.setPen(Qt.NoPen)
         glow = self.sprite(self.bands // 2)
         for n in self.nodes:                                              # faint light where the charges are
             q.setOpacity(min(1.0, 0.08 + 0.22 * n["s"]) * 0.35)
@@ -317,8 +478,8 @@ class Sparks:
             q.drawPixmap(QRectF(n["x"] - r, n["y"] - r, 2 * r, 2 * r), glow, QRectF(0, 0, 32, 32))
         for x, y, vx, vy, b, wgt in self.parts:
             v = lv[b] if b < len(lv) else 0.0
-            r = 0.8 + 1.8 * v + 0.4 * math.hypot(vx, vy)
-            q.setOpacity(min(1.0, 0.18 + 0.55 * v) * wgt)
+            r = (0.8 + 1.8 * v + 0.4 * math.hypot(vx, vy)) * (1 + 0.5 * beat)
+            q.setOpacity(min(1.0, 0.18 + 0.55 * v + 0.2 * beat) * wgt)
             q.drawPixmap(QRectF(x - r, y - r, 2 * r, 2 * r), self.sprite(b), QRectF(0, 0, 32, 32))
         q.end()
 

@@ -361,11 +361,12 @@ class MainWindow(QMainWindow):
         self.current_page = "yt"
         self.job_ctx = None            # the page (or Convert) whose job is running
         self.job_queue = deque()       # (page, start function, what) waiting for their turn
-        self.prefs = {"PlayerVolume": 0.8, "LibraryFolders": [], "Rbxport": "", "RenamePattern": "", "RekordboxXml": "", "Theme": "space", "Music": True, "Volume": 0.35, "MusicFile": "", "Intro": True}
+        self.prefs = {"PlayerVolume": 0.8, "LibraryFolders": [], "Rbxport": "", "RenamePattern": "", "RekordboxXml": "", "Theme": "space", "Music": True, "Volume": 0.35, "MusicFile": "", "Intro": True, "MovingBg": True}
         self.music = Music()
         self.player = Player()
 
         root = Backdrop()
+        self.backdrop = root
         h = QHBoxLayout(root)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(0)
@@ -432,6 +433,7 @@ class MainWindow(QMainWindow):
         self.resize(1040, 820)
         self.start_page = "yt"
         self.load_settings()
+        self.backdrop.set_moving(self.prefs.get("MovingBg", True))
         self.set_yt_mode(self.yt.mode)
         for c in self.ctxs.values():
             c.update_aq()
@@ -657,7 +659,12 @@ class MainWindow(QMainWindow):
         ia.setCheckable(True)
         ia.setChecked(self.prefs["Intro"])
         ia.toggled.connect(lambda v: self.prefs.update(Intro=v))
-        m.addAction("Change the look...", self.choose_theme)
+        if theme_name() == "space":
+            ma = m.addAction("Moving space background")
+            ma.setCheckable(True)
+            ma.setChecked(self.prefs.get("MovingBg", True))
+            ma.toggled.connect(lambda v: (self.prefs.update(MovingBg=v), self.backdrop.set_moving(v)))
+        m.addAction("Switch light / dark look", self.choose_theme)
         m.exec(self.btn_music.mapToGlobal(self.btn_music.rect().topLeft()) - m.sizeHint().height() * QPoint(0, 1))
 
     def audible_samples(self):
