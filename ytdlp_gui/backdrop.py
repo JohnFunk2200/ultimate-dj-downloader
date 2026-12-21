@@ -355,11 +355,10 @@ class Sparks:
     charges drift around the panel, half pulling and half pushing, each listening to a slice of the spectrum.
     About 200 glowing particles orbit them and leave fading light trails. The trails live in an image that
     fades a little every frame and gets the particles added on top (additive light, so overlaps glow).
-    Bass hits blast the particles away from the bass charge (with a faint shockwave ring), hard hits flip the
-    bass charges between pull and push so the swirl changes direction, and the louder the music, the faster the
-    charges circle, the freer the particles fly and the longer their trails."""
+    Louder music makes the charges circle a little faster and pull a little harder, so it livens up with the
+    track without changing its look."""
 
-    COUNT = 200
+    COUNT = 280
 
     def __init__(self, w, h, dpr, bands):
         self.w, self.h, self.size, self.bands = w, h, (w, h, dpr), bands
@@ -376,8 +375,6 @@ class Sparks:
         self.dpr = dpr
         self.sprites = {}
         self.phase = 0.0
-        self.prev_beat = 0.0
-        self.rings = []             # shockwaves: [x, y, age 0..1, power]
 
     def sprite(self, i):
         """Soft glow dot for band i, cyan (bass) -> violet -> pink (highs); drawn once, stamped every frame."""
@@ -408,31 +405,13 @@ class Sparks:
     def step(self, lv, beat, t):
         W, H = self.w, self.h
         energy = sum(lv) / max(1, len(lv))
-        bass = sum(lv[:4]) / 4 if len(lv) >= 4 else energy
-        self.phase += 1.0 + 3.5 * energy                       # the charges circle faster when it's busy
-        onset = beat >= 0.999 and self.prev_beat < 0.9         # the analyser sets beat to 1.0 on a hit
-        self.prev_beat = beat
+        self.phase += 1.0 + 1.4 * energy                       # a bit faster when the music is busy
         for i, n in enumerate(self.nodes):
             n["x"] = W / 2 + math.sin(self.phase * n["fx"] + n["ph"]) * W * n["ax"]
             n["y"] = H / 2 + math.cos(self.phase * n["fy"] + n["ph"] * 1.3) * H * n["ay"]
             seg = lv[n["b0"]:n["b1"]] or [0.0]
             v = sum(seg) / len(seg)
-            n["s"] = 0.15 + 2.2 * v * v + 1.2 * beat * (1 if i < 2 else 0.3)
-        if onset:                                              # bass hit: blast from the strongest bass charge
-            c = max(self.nodes[:2], key=lambda n: n["s"])
-            power = 2.0 + 7.0 * bass
-            for p in self.parts:
-                dx, dy = p[0] - c["x"], p[1] - c["y"]
-                d = math.hypot(dx, dy) + 1e-3
-                k = power * math.exp(-d / 55.0) + 0.6 * bass
-                p[2] += dx / d * k
-                p[3] += dy / d * k * 0.7
-            if bass > 0.45:                                    # hard hit: pull <-> push, the swirl turns around
-                for n in self.nodes[:2]:
-                    n["sign"] = -n["sign"]
-            self.rings.append([c["x"], c["y"], 0.0, power])
-        cap = 3.0 + 5.0 * energy + 3.0 * beat
-        damp = min(0.975, 0.94 + 0.035 * energy)              # less friction when loud: they fly further
+            n["s"] = 0.15 + 1.9 * v * v + 1.0 * beat * (1 if i < 2 else 0.3)
         nodes = [(n["x"], n["y"], n["sign"] * n["s"] * 9.0) for n in self.nodes]
         for p in self.parts:
             x, y, vx, vy = p[0], p[1], p[2], p[3]
@@ -451,7 +430,8 @@ class Sparks:
                 ay += (14 - y) * 0.02
             elif y > H - 14:
                 ay -= (y - (H - 14)) * 0.02
-            vx, vy = (vx + ax) * damp, (vy + ay) * damp
+            vx, vy = (vx + ax) * 0.94, (vy + ay) * 0.94
+            cap = 3.0 + 1.5 * energy
             sp = math.hypot(vx, vy)
             if sp > cap:
                 vx, vy = vx * cap / sp, vy * cap / sp
@@ -459,18 +439,8 @@ class Sparks:
         q = QPainter(self.buf)
         q.setRenderHint(QPainter.SmoothPixmapTransform)
         q.setCompositionMode(QPainter.CompositionMode_DestinationIn)      # trails fade a little every frame
-        q.fillRect(QRectF(0, 0, W, H), QColor(0, 0, 0, min(232, 200 + int(32 * energy))))   # louder: longer trails
+        q.fillRect(QRectF(0, 0, W, H), QColor(0, 0, 0, 200))
         q.setCompositionMode(QPainter.CompositionMode_Plus)
-        for ring in self.rings:                                           # shockwaves
-            x, y, age, power = ring
-            rr = 6 + age * (30 + 6 * power)
-            q.setOpacity(1.0)
-            q.setPen(QPen(QColor(255, 155, 224, int(110 * (1 - age))), 1.4))
-            q.setBrush(Qt.NoBrush)
-            q.drawEllipse(QPointF(x, y), rr, rr * 0.8)
-            ring[2] += 0.09
-        self.rings = [r for r in self.rings if r[2] < 1.0]
-        q.setPen(Qt.NoPen)
         glow = self.sprite(self.bands // 2)
         for n in self.nodes:                                              # faint light where the charges are
             q.setOpacity(min(1.0, 0.08 + 0.22 * n["s"]) * 0.35)
@@ -478,8 +448,8 @@ class Sparks:
             q.drawPixmap(QRectF(n["x"] - r, n["y"] - r, 2 * r, 2 * r), glow, QRectF(0, 0, 32, 32))
         for x, y, vx, vy, b, wgt in self.parts:
             v = lv[b] if b < len(lv) else 0.0
-            r = (0.8 + 1.8 * v + 0.4 * math.hypot(vx, vy)) * (1 + 0.5 * beat)
-            q.setOpacity(min(1.0, 0.18 + 0.55 * v + 0.2 * beat) * wgt)
+            r = 0.8 + 1.8 * v + 0.4 * math.hypot(vx, vy)
+            q.setOpacity(min(1.0, 0.18 + 0.55 * v) * wgt)
             q.drawPixmap(QRectF(x - r, y - r, 2 * r, 2 * r), self.sprite(b), QRectF(0, 0, 32, 32))
         q.end()
 

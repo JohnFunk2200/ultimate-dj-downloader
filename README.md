@@ -47,8 +47,7 @@ Logs are stored in the same `yt-dlp-gui` folder, and settings in `%APPDATA%\yt-d
   background, fonts, buttons, intro and sidebar music visualizer. Space's visualizer works like the old iTunes one
   (Magnetosphere): glowing particles orbit invisible charges that listen to the bass, mids and highs, leaving light
   trails. (Older settings with the removed Hacker, Blade Runner or Classic looks open in Space.)
-  Bass hits blast the particles apart (with a faint shockwave), hard hits make the swirl change direction, and
-  louder music makes everything faster with longer trails.
+  Louder music makes the charges circle a little faster and pull a little harder.
 * In Space the background drifts slowly forward through the stars, with a shooting star now and then (every
   18-45 s). It only moves while the app is the active window; turn it off in the music menu ("Moving space
   background").
