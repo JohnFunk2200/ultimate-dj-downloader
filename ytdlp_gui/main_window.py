@@ -1941,7 +1941,7 @@ class MainWindow(QMainWindow):
         def work(report):
             import os
             from . import quality
-            from .library import fetch_bytes, write_cover, write_tags
+            from .library import fetch_bytes, fill_missing_album, write_cover, write_tags
             out = []
             for i, (tr, d) in enumerate(items, 1):
                 report(i)
@@ -1954,11 +1954,15 @@ class MainWindow(QMainWindow):
                 os.replace(src, dest)
                 notes = []
                 if meta:
-                    tags = {"title": tr.title or "", "artist": tr.artist or "", "album": tr.album or ""}
+                    # only what we know: an empty value would wipe the file's own tag (Spotify playlists
+                    # don't say the album, the Soulseek file usually does)
+                    tags = {k: v for k, v in (("title", tr.title), ("artist", tr.artist), ("album", tr.album)) if v}
                     if m.number and tr.num:
                         tags["track"] = str(tr.num)
                     try:
                         write_tags(dest, tags)
+                        if fill_missing_album(dest, cover_too=thumb):
+                            notes.append("album looked up online")
                     except Exception:  # noqa: BLE001 - odd file: keep its own tags
                         notes.append("tags not written")
                 if thumb:

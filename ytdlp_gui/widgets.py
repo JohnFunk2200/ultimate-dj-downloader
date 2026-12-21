@@ -2,7 +2,7 @@
 
 from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtCore import QPointF
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QTextCharFormat, QTextCursor
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QPlainTextEdit, QProgressBar, QPushButton, QSizePolicy, QSlider, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
@@ -140,7 +140,9 @@ class ElidedLabel(QLabel):
         p.setPen(self.palette().color(self.foregroundRole()))
         p.setFont(self.font())
         r = self.contentsRect()
-        p.drawText(r, Qt.AlignVCenter | Qt.AlignLeft, self.fontMetrics().elidedText(self.text(), Qt.ElideRight, r.width()))
+        h = self.alignment() & Qt.AlignHorizontal_Mask
+        p.drawText(r, Qt.AlignVCenter | (h or Qt.AlignLeft),
+                   self.fontMetrics().elidedText(self.text(), Qt.ElideRight, r.width()))
 
 
 class LogView(QPlainTextEdit):
@@ -686,3 +688,87 @@ class SeekSlider(QSlider):
         p.drawEllipse(QPointF(fx, cy), r * 2.6, r * 2.6)
         p.setBrush(QColor("#FFFFFF"))
         p.drawEllipse(QPointF(fx, cy), r, r)
+
+
+class Segmented(QWidget):
+    """Two or more options in one rounded pill (like the switch at the top of Apple's apps). changed(index)."""
+
+    changed = Signal(int)
+
+    def __init__(self, options, index=0):
+        super().__init__()
+        self.options = list(options)
+        self.index = index
+        self.hover = -1
+        self.setMouseTracking(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedHeight(32)
+        fm = self.fontMetrics()
+        self.widths = [fm.horizontalAdvance(o) + 34 for o in self.options]
+        self.setFixedWidth(sum(self.widths) + 6)
+
+    def set_index(self, i, emit=True):
+        if i != self.index:
+            self.index = i
+            self.update()
+            if emit:
+                self.changed.emit(i)
+
+    def _at(self, x):
+        pos = 3
+        for i, w in enumerate(self.widths):
+            if pos <= x < pos + w:
+                return i
+            pos += w
+        return -1
+
+    def mousePressEvent(self, e):
+        i = self._at(e.position().x())
+        if i >= 0:
+            self.set_index(i)
+
+    def mouseMoveEvent(self, e):
+        i = self._at(e.position().x())
+        if i != self.hover:
+            self.hover = i
+            self.update()
+
+    def leaveEvent(self, e):
+        self.hover = -1
+        self.update()
+
+    def paintEvent(self, e):
+        from .theme import C, light, to_qcolor
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        path = QPainterPath()
+        path.addRoundedRect(r, r.height() / 2, r.height() / 2)
+        p.fillPath(path, to_qcolor(C["Input"]) if light() else QColor(5, 9, 26, 150))
+        p.setPen(QPen(to_qcolor(C["Border"]), 1))
+        p.drawPath(path)
+        x = 3.0
+        for i, (o, w) in enumerate(zip(self.options, self.widths)):
+            seg = QRectF(x, 3, w, r.height() - 5)
+            sp = QPainterPath()
+            sp.addRoundedRect(seg, seg.height() / 2, seg.height() / 2)
+            if i == self.index:
+                g = QLinearGradient(seg.topLeft(), seg.topRight())
+                if light():
+                    g.setColorAt(0, QColor("#FF8BE6"))
+                    g.setColorAt(1, QColor("#FF4FD8"))
+                else:
+                    g.setColorAt(0, QColor("#8EEBF7"))
+                    g.setColorAt(0.55, QColor("#A3B4FF"))
+                    g.setColorAt(1, QColor("#CDA6FF"))
+                p.fillPath(sp, g)
+                p.setPen(to_qcolor(C["OnAccent"]))
+            else:
+                if i == self.hover:
+                    p.fillPath(sp, to_qcolor(C["NavHover"]))
+                p.setPen(to_qcolor(C["Sub"]))
+            f = self.font()
+            f.setWeight(QFont.DemiBold)
+            p.setFont(f)
+            p.drawText(seg, Qt.AlignCenter, o)
+            x += w

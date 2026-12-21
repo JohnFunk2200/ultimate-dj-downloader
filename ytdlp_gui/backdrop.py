@@ -459,11 +459,14 @@ class Visualizer(QWidget):
 
     BARS = 18
 
-    def __init__(self, source):
-        """source() -> (mono samples of what is audible right now, gain) or (None, 0)."""
+    def __init__(self, source, big=False, follow=None):
+        """source() -> (mono samples of what is audible right now, gain) or (None, 0).
+        big: the full-size version behind the Now Playing screen (no panel, fills its space). follow: another
+        Visualizer whose analysis to reuse, so the sound isn't analysed twice."""
         super().__init__()
         from .analysis import Spectrum
         self.source = source
+        self.big, self.follow = big, follow
         self.spec = Spectrum(self.BARS)
         self.levels = [0.0] * self.BARS
         self.peaks = [0.0] * self.BARS
@@ -474,7 +477,10 @@ class Visualizer(QWidget):
         self.sparks_sim = None      # Space look: Magnetosphere-style particles (see Sparks)
         self.beat = 0.0
         self.playing = False
-        self.setFixedHeight(96)
+        if not big:
+            self.setFixedHeight(96)
+        else:
+            self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         self.timer.start(33)
@@ -484,12 +490,16 @@ class Visualizer(QWidget):
         if not self.isVisible() or (w and w.isMinimized()):
             return
         self.t += 1
-        samples, gain = self.source() if self.source else (None, 0.0)
-        self.levels = list(self.spec.analyse(samples, gain))
-        self.peaks = list(self.spec.peaks)
-        self.beat = self.spec.beat
-        self.playing = bool(samples) and gain > 0
-        if theme_name() == "y2k" and self.spec.beat > 0.99:          # sparkles pop on the beat
+        f = self.follow
+        if f is not None and f.isVisible():
+            self.levels, self.peaks, self.beat, self.playing = list(f.levels), list(f.peaks), f.beat, f.playing
+        else:
+            samples, gain = self.source() if self.source else (None, 0.0)
+            self.levels = list(self.spec.analyse(samples, gain))
+            self.peaks = list(self.spec.peaks)
+            self.beat = self.spec.beat
+            self.playing = bool(samples) and gain > 0
+        if theme_name() == "y2k" and self.beat > 0.99:               # sparkles pop on the beat
             for _ in range(3):
                 self.sparks.append([self.rnd.uniform(0, 1), self.rnd.uniform(0, 1), 1.0])
         self.sparks = [[x, y, a - 0.06] for x, y, a in self.sparks if a > 0.06]
@@ -497,8 +507,11 @@ class Visualizer(QWidget):
             idle = not self.playing and not any(v > 0.02 for v in self.levels)
             lv = self.levels if not idle else [0.05 + 0.04 * math.sin(self.t / 11 + i / 2) for i in range(self.BARS)]
             dpr = self.devicePixelRatioF()
-            if self.sparks_sim is None or self.sparks_sim.size != (self.width(), self.height(), dpr):
-                self.sparks_sim = Sparks(self.width(), self.height(), dpr, self.BARS)
+            # the big one runs the same little simulation (~420 px wide) drawn larger: same motion, bigger glow
+            k = max(1.0, self.width() / 420) if self.big else 1.0
+            size = (self.width() / k, self.height() / k, dpr * k if not self.big else k * min(dpr, 1.5))
+            if self.sparks_sim is None or self.sparks_sim.size != size:
+                self.sparks_sim = Sparks(size[0], size[1], size[2], self.BARS)
             self.sparks_sim.step(lv, self.beat if not idle else 0.0, self.t)
         self.update()
 
@@ -512,7 +525,9 @@ class Visualizer(QWidget):
         bw = w / self.BARS
 
         beat = getattr(self, "beat", 0.0)
-        if name == "space":
+        if self.big:
+            self._paint_big(p, w, h, name, lv, beat)
+        elif name == "space":
             path = QPainterPath()
             path.addRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), 14, 14)
             g = QLinearGradient(0, 0, 0, h)
@@ -563,3 +578,29 @@ class Visualizer(QWidget):
                 path = QPainterPath()
                 path.addRoundedRect(QRectF(i * bw + 2, h - 6 - bh, bw - 4, bh), 3, 3)
                 p.fillPath(path, _c(C["Accent"], 200))
+
+    def _paint_big(self, p, w, h, name, lv, beat):
+        """Now Playing: Space = the particles filling the screen; Y2K = big soft glossy bars along the bottom
+        with sparkles on the beat."""
+        if name == "space":
+            if self.sparks_sim:
+                p.setRenderHint(QPainter.SmoothPixmapTransform)
+                p.drawImage(QRectF(0, 0, w, h), self.sparks_sim.buf)
+            return
+        n = self.BARS
+        gap = max(4.0, w / n * 0.18)
+        bw = (w - gap * (n + 1)) / n
+        cols = ["#FF6FD8", "#FF9BEA", "#B48CFF", "#7FB2FF", "#5ED6FF", "#7DF0C8"]
+        for i, v in enumerate(lv):
+            bh = 10 + v * h * 0.42
+            r = QRectF(gap + i * (bw + gap), h - bh, bw, bh + 12)
+            c0 = _c(cols[i * len(cols) // n])
+            g = QLinearGradient(r.topLeft(), r.bottomLeft())
+            g.setColorAt(0, _c("#FFFFFF", 150))
+            g.setColorAt(0.2, _c(c0.name(), 120))
+            g.setColorAt(1, _c(c0.name(), 25))
+            pp = QPainterPath()
+            pp.addRoundedRect(r, min(14, bw / 2), min(14, bw / 2))
+            p.fillPath(pp, g)
+        for x, y, a in self.sparks:
+            _star(p, 20 + x * (w - 40), 20 + y * (h * 0.7), 14 * a + 4, _c("#FFFFFF", int(230 * a)))

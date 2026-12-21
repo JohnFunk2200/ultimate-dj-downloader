@@ -9,18 +9,19 @@ from PySide6.QtCore import QAbstractTableModel, QBuffer, QByteArray, QIODevice, 
 from PySide6.QtGui import QDesktopServices, QImage, QPixmap
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QFileDialog, QFrame, QHeaderView, QLabel,
-                               QListWidget, QListWidgetItem, QMenu, QMessageBox, QSplitter, QTableView,
-                               QVBoxLayout, QWidget)
+                               QListWidget, QListWidgetItem, QMenu, QMessageBox, QSplitter, QStackedWidget,
+                               QTableView, QVBoxLayout, QWidget)
 
 from . import library as L
+from .collection import PlayQueue
 from .runner import in_thread, ui_call
 from .services import fmt_dur
 from .theme import qc
-from .widgets import (ElidedLabel, SeekSlider, button, card, combo, field, hbox, label, line_edit, media_icon,
-                      set_status)
+from .widgets import (ElidedLabel, SeekSlider, Segmented, button, card, combo, field, hbox, label, line_edit,
+                      media_icon, set_status)
 
 COLS = [("", 26), ("Title", 180), ("Artist", 130), ("Album", 120), ("Length", 54), ("Quality", 96)]
-FILTERS = ["All tracks", "Added in the last 7 days", "Missing cover art", "Missing title / artist",
+FILTERS = ["All tracks", "Added in the last 7 days", "Missing cover art", "Missing album", "Missing title / artist",
            "Low quality (lossy under 192k)", "Possible duplicates", "MP3", "AIFF / WAV", "FLAC", "M4A / AAC"]
 KEEP = "(different - leave empty to keep)"
 PATTERNS = ["{artist} - {title}", "{track} - {artist} - {title}", "{artist} - {title} ({album})", "{title}"]
@@ -253,12 +254,21 @@ class LibraryPage(QWidget):
         self.sel = []
         self.cover_bytes = None
         self.edited = set()
+        self.queue = PlayQueue()
 
         v = QVBoxLayout(self)
         v.setContentsMargins(24, 14, 24, 16)
         v.setSpacing(10)
         self.count = label("", "small")
-        v.addLayout(hbox(label("Library", "title"), 12, self.count, "stretch"))
+        self.seg = Segmented(["Tags & sorting", "Listening"])
+        v.addLayout(hbox(label("Library", "title"), 12, self.count, "stretch", self.seg))
+        self.views = QStackedWidget()
+        v.addWidget(self.views, 1)
+        tags = QWidget()
+        self.views.addWidget(tags)
+        v = QVBoxLayout(tags)                       # the tag editor ("Tags & sorting")
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(10)
         self.search = line_edit("", "search title, artist, album, genre, file name...")
         self.filter = combo(FILTERS)
         self.filter.setFixedWidth(250)
@@ -412,8 +422,27 @@ class LibraryPage(QWidget):
         self.b_rename.clicked.connect(self.rename)
         self.b_show.clicked.connect(self.show_in_folder)
         self.b_dj.clicked.connect(self.dj_menu)
+        from .listening import ListeningView
+        self.listen = ListeningView(self)           # browse + play like Apple Music
+        self.views.addWidget(self.listen)
+        self.seg.changed.connect(self.set_view)
         self.apply_filter()
         self.load_selection()
+
+    def set_view(self, i):
+        self.seg.set_index(i, emit=False)
+        self.views.setCurrentIndex(i)
+        self.count.setVisible(i == 0)
+
+    def show_listening(self, now_playing=False):
+        self.win.show_page("lib")
+        self.set_view(1)
+        if now_playing:
+            self.listen.show_now_playing()
+
+    def library_changed(self):
+        """New tags / files: the Listening page regroups its albums and artists."""
+        self.listen.set_tracks(self.all)
 
     # ------------------------------------------------------------ player
     @property
@@ -423,11 +452,42 @@ class LibraryPage(QWidget):
     def play_row(self, row):
         if not (0 <= row < len(self.model.rows)):
             return
-        t = self.model.rows[row]
-        self.play_path(t["path"], t)
+        self.play_tracks(self.model.rows, row, "Tags & sorting")
         self.table.selectRow(row)
 
+    def play_tracks(self, tracks, index=0, source="", shuffle=None):
+        """Play a list (album, playlist, the table...) from index (None = random when shuffling)."""
+        path = self.queue.start([t["path"] for t in tracks if t.get("path")], index, source, shuffle)
+        if shuffle is not None:
+            self.win.prefs["Shuffle"] = self.queue.shuffle
+            self.listen.sync_modes()
+        if path:
+            self.play_path(path)
+
+    def play_next(self, paths):
+        if not self.playing_path:
+            return self.play_tracks([{"path": p} for p in paths], 0, "Up Next")
+        self.queue.play_next(paths)
+        self.listen.toast("Playing next" if len(paths) == 1 else f"{len(paths)} songs will play next")
+        self.listen.sync_now()
+
+    def add_to_queue(self, paths):
+        if not self.playing_path:
+            return self.play_tracks([{"path": p} for p in paths], 0, "Up Next")
+        self.queue.add(paths)
+        self.listen.toast("Added to Up Next" if len(paths) == 1 else f"Added {len(paths)} songs to Up Next")
+        self.listen.sync_now()
+
+    def jump(self, section, i):
+        path = self.queue.jump(section, i)
+        if path:
+            self.play_path(path)
+
     def play_path(self, path, t=None):
+        if not Path(path).is_file():
+            self.now.setText(f"Could not find {Path(path).name} - moved or deleted?")
+            self.stop_player(keep_text=True)
+            return
         p = self.player
         p.ffmpeg = self.win.ffmpeg
         p.set_volume(self.vol.value() / 100)
@@ -440,6 +500,7 @@ class LibraryPage(QWidget):
         self.seek.setEnabled(True)
         self.win.player_started()
         self.sync_mini()
+        self.listen.sync_now()
 
         def ready(err):
             if err:
@@ -456,30 +517,38 @@ class LibraryPage(QWidget):
             else:
                 self.win.player_started()
             self.sync_mini()
+        elif self.views.currentIndex() == 1:
+            songs = self.listen.coll.songs()
+            if songs:
+                self.play_tracks(songs, None if self.queue.shuffle else 0, "Songs")
         else:
             rows = sorted({i.row() for i in self.table.selectionModel().selectedRows()})
             self.play_row(rows[0] if rows else 0)
 
     def step(self, d):
-        rows = self.model.rows
-        if not rows:
+        """Next / previous in the queue. Previous restarts the song first when it has played a few seconds."""
+        if d < 0 and self.playing_path and self.player.position > 3:
+            self.player.seek(0)
             return
-        idx = next((i for i, t in enumerate(rows) if t["path"] == self.playing_path), -1)
-        nxt = idx + d
-        if 0 <= nxt < len(rows):
-            self.play_row(nxt)
+        path = self.queue.next() if d > 0 else self.queue.prev()
+        if path:
+            self.play_path(path)
         elif d > 0:
             self.stop_player()
 
-    def stop_player(self):
+    def stop_player(self, keep_text=False):
         self.player.stop()
+        self.queue.stop()
         self.playing_path = None
+        if not keep_text:
+            self.now.setText("Double-click a track to play it")
         self.b_play.setIcon(self.icons["play"])
         self.seek.setValue(0)
         self.seek.setEnabled(False)
         self.ptime.setText("0:00 / 0:00")
         self.win.player_stopped()
         self.sync_mini()
+        self.listen.sync_now()
 
     def do_seek(self, value=None):
         self.seeking = False
@@ -500,8 +569,16 @@ class LibraryPage(QWidget):
             self.seek.setValue(int(min(1.0, pos / dur) * 1000))
         self.ptime.setText(f"{fmt_dur(pos) or '0:00'} / {fmt_dur(dur) or '0:00'}")
         self.sync_mini()
-        if p.ended:
-            self.step(1)                       # carry on with the next track in the list
+        if self.listen.isVisible():
+            self.listen.tick()
+        if p.ended:                            # carry on with what is up next (or the same song on repeat one)
+            path = self.queue.next(auto=True)
+            if path and path == self.playing_path and self.queue.repeat == "one":
+                p.seek(0)
+            elif path:
+                self.play_path(path)
+            else:
+                self.stop_player()
 
     def now_name(self):
         return self.now.text().removeprefix("\u25b6  ") if self.playing_path else ""
@@ -559,6 +636,7 @@ class LibraryPage(QWidget):
             if res is not None:
                 self.all = res
             self.apply_filter()
+            self.library_changed()
         in_thread(lambda report: self.lib.scan(folders, lambda i, n: report((i, n))), done,
                   lambda x: set_status(self.count, f"reading tags... {x[0]} of {x[1]}", "muted"))
 
@@ -571,6 +649,8 @@ class LibraryPage(QWidget):
             rows = [t for t in rows if t.get("added", 0) > time.time() - 7 * 86400]
         elif f == "Missing cover art":
             rows = [t for t in rows if not t.get("cover")]
+        elif f == "Missing album":
+            rows = [t for t in rows if not t.get("album")]
         elif f == "Missing title / artist":
             rows = [t for t in rows if not t.get("title") or not t.get("artist")]
         elif f.startswith("Low quality"):
@@ -730,6 +810,7 @@ class LibraryPage(QWidget):
                 set_status(self.edit_status, f"Saved into {len(targets)} file(s)", "success")
             self.edited.clear()
             self.cover_bytes = None
+            self.library_changed()
         in_thread(work, done, lambda i: set_status(self.edit_status, f"Writing {i} of {len(targets)}...", "muted"))
 
     def _in_use(self, path):
@@ -748,13 +829,73 @@ class LibraryPage(QWidget):
         if not self.selected():
             return
         m = QMenu(self)
+        tracks = list(self.sel)
+        paths = [t["path"] for t in tracks]
+        m.addAction("Play", lambda: self.play_tracks(tracks, 0, "Tags & sorting"))
+        m.addAction("Play Next", lambda: self.play_next(paths))
+        m.addAction("Add to Queue", lambda: self.add_to_queue(paths))
+        sub = m.addMenu("Add to Playlist")
+        sub.addAction("New Playlist...", lambda: (self.set_view(1), self.listen.new_playlist(paths)))
+        if self.listen.playlists.items:
+            sub.addSeparator()
+        for pl in self.listen.playlists.items:
+            sub.addAction(pl["name"], lambda pid=pl["id"]: self.listen.add_to_playlist(pid, paths))
+        m.addSeparator()
         m.addAction("Show in folder", self.show_in_folder)
         m.addAction("Find cover art online...", self.find_cover)
         m.addAction("Rename files from tags...", self.rename)
         m.addAction("Check real quality (fake FLAC / 320?)", self.check_quality)
+        m.addAction("Fill in missing albums (look up online)", self.fill_albums)
         m.addSeparator()
         m.addAction("Export to rekordbox...", self.export_rekordbox)
         m.exec(self.table.viewport().mapToGlobal(pos))
+
+    def fill_albums(self):
+        """Look up the album (iTunes / Deezer) for the selected files that have none, and write it - with the
+        year and cover art when those are missing too."""
+        tracks = [t for t in (self.sel or []) if not t.get("album")]
+        if not tracks:
+            set_status(self.edit_status, "The selected files already have an album (tip: filter on 'Missing album')",
+                       "muted")
+            return
+        self.fill_albums_for(tracks)
+
+    def fill_albums_for(self, tracks):
+        tracks = [t for t in tracks if not t.get("album")]
+        if not tracks:
+            return
+        if any(self._in_use(t["path"]) for t in tracks):
+            set_status(self.edit_status, "Wait for the download to finish - it may still be writing these files", "warn")
+            return
+
+        def work(report):
+            found = 0
+            for i, t in enumerate(tracks, 1):
+                report(i)
+                try:
+                    if L.fill_missing_album(t["path"]):
+                        found += 1
+                    self.lib.refresh(t["path"])
+                except Exception:  # noqa: BLE001 - skip files that can't be written
+                    pass
+            self.lib.save()
+            return found
+
+        def done(found, err):
+            self.all = list(self.lib.tracks.values())
+            self.apply_filter()
+            self.load_selection()
+            n = len(tracks)
+            msg = f"Albums found for {found or 0} of {n} file(s)" + \
+                ("" if found == n else " - the rest aren't in the iTunes / Deezer catalogs")
+            set_status(self.edit_status, msg, "success" if found else "warn")
+            self.library_changed()
+            if self.listen.isVisible():
+                self.listen.toast(msg)
+        set_status(self.edit_status, f"Looking up {len(tracks)} album(s)...", "muted")
+        if self.listen.isVisible():
+            self.listen.toast(f"Looking up {len(tracks)} album(s) online...")
+        in_thread(work, done, lambda i: set_status(self.edit_status, f"Looking up {i} of {len(tracks)}...", "muted"))
 
     def check_quality(self):
         """Spectrum check of the selected files: does a FLAC / 320 kbps file really have that quality?"""
@@ -800,9 +941,37 @@ class LibraryPage(QWidget):
 
     def show_in_folder(self):
         if self.sel:
+            self.reveal(self.sel[0]["path"])
+
+    def edit_tracks(self, paths):
+        """From the Listening page: open these songs in the tag editor."""
+        self.set_view(0)
+        self.search.clear()
+        self.filter.setCurrentIndex(0)
+        self.apply_filter()
+        want = set(paths)
+        sm = self.table.selectionModel()
+        sm.clearSelection()
+        from PySide6.QtCore import QItemSelectionModel
+        first = None
+        for r, t in enumerate(self.model.rows):
+            if t["path"] in want:
+                sm.select(self.model.index(r, 0), QItemSelectionModel.Select | QItemSelectionModel.Rows)
+                first = r if first is None else first
+        if first is not None:
+            self.table.scrollTo(self.model.index(first, 0), QAbstractItemView.PositionAtCenter)
+
+    def path_moved(self, old, new):
+        """A file was renamed: keep it in the queue, the playlists and the player."""
+        self.queue.path_moved(old, new)
+        self.listen.playlists.path_moved(old, new)
+        if self.playing_path == old:
+            self.playing_path = new
+
+    def reveal(self, p):
+        if p:
             import subprocess
             import sys
-            p = self.sel[0]["path"]
             if sys.platform == "win32":
                 subprocess.Popen(["explorer", "/select,", p])
             elif sys.platform == "darwin":
@@ -854,12 +1023,14 @@ class LibraryPage(QWidget):
             try:
                 Path(a).rename(b)
                 self.lib.move(a, b)
+                self.path_moved(a, b)
                 done_n += 1
             except OSError as e:
                 errors.append(f"{Path(a).name}: {e.strerror}")
         self.lib.save()
         self.all = list(self.lib.tracks.values())
         self.apply_filter()
+        self.library_changed()
         set_status(self.edit_status, f"Renamed {done_n} file(s)" + (f", {len(errors)} failed: " + "; ".join(errors[:2]) if errors else ""),
                    "error" if errors else "success")
 
@@ -960,12 +1131,12 @@ class MiniPlayer(QFrame):
         self.cover = QLabel()
         self.cover.setFixedSize(self.COVER, self.COVER)
         self.cover.setCursor(Qt.PointingHandCursor)
-        self.cover.setToolTip("Show the Library")
+        self.cover.setToolTip("Now Playing")
         self.title = ElidedLabel("", "small")
         self.title.setCursor(Qt.PointingHandCursor)
-        self.title.setToolTip("Show the Library")
+        self.title.setToolTip("Now Playing")
         for wdg in (self.cover, self.title):
-            wdg.mousePressEvent = lambda e: page.win.show_page("lib")
+            wdg.mousePressEvent = lambda e: page.show_listening(now_playing=True)
         self.time = label("0:00 / 0:00", "small")
         self.time.setMinimumWidth(self.time.fontMetrics().horizontalAdvance("00:00 / 00:00") + 4)
         info = QVBoxLayout()

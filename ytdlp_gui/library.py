@@ -405,6 +405,68 @@ def search_covers(query, limit=12):
     return out
 
 
+def _loose(s):
+    s = (s or "").lower()
+    s = re.sub(r"\((feat|ft|with)[^)]*\)|\[(feat|ft)[^\]]*\]|\b(feat|ft)\.? .*$", "", s)
+    s = re.sub(r"[-\u2013]\s*(\d{4}\s*)?remaster(ed)?.*$|\((\d{4} )?remaster(ed)?[^)]*\)", "", s)
+    return re.sub(r"[^a-z0-9]+", " ", s).strip()
+
+
+def lookup_album(artist, title):
+    """{'album', 'year', 'cover'} for a song from the iTunes / Deezer catalogs (free, no keys), or None.
+    Only accepts a result whose title and (main) artist really match - better no album than a wrong one."""
+    main = re.split(r",\s*|\s+&\s+|\s+(?:feat\.?|ft\.?|x)\s+", (artist or "").strip(), flags=re.I)[0]
+    want_t, want_a = _loose(title), _loose(main)
+    if not want_t or not want_a:
+        return None
+    q = urllib.parse.quote(f"{main} {title}")
+
+    def ok(t, a):
+        lt, la = _loose(t), _loose(a)
+        return bool(lt) and (lt == want_t or lt.startswith(want_t) or want_t.startswith(lt)) and \
+            (want_a in la or la in want_a)
+
+    try:
+        d = net.get_json(f"https://itunes.apple.com/search?term={q}&entity=song&limit=10")
+        for r in d.get("results", []):
+            if ok(r.get("trackName"), r.get("artistName")) and r.get("collectionName"):
+                art = r.get("artworkUrl100") or ""
+                return {"album": r["collectionName"], "year": (r.get("releaseDate") or "")[:4],
+                        "cover": art.replace("100x100bb", "1200x1200bb")}
+    except Exception:
+        pass
+    try:
+        d = net.get_json(f"https://api.deezer.com/search?q={q}&limit=10")
+        for r in d.get("data", []):
+            alb = r.get("album") or {}
+            if ok(r.get("title"), (r.get("artist") or {}).get("name")) and alb.get("title"):
+                return {"album": alb["title"], "year": "", "cover": alb.get("cover_xl") or ""}
+    except Exception:
+        pass
+    return None
+
+
+def fill_missing_album(path, cover_too=True):
+    """Look up and write the album (and year / cover when missing) for a file that has none.
+    Returns the album written, or '' when nothing was found or the file already had one."""
+    t = read_track(path)
+    if not t or t.get("album") or not t.get("title"):
+        return ""
+    hit = lookup_album(t.get("artist"), t.get("title"))
+    if not hit:
+        return ""
+    vals = {"album": hit["album"]}
+    if hit.get("year") and not t.get("year"):
+        vals["year"] = hit["year"]
+    write_tags(path, vals)
+    if cover_too and hit.get("cover") and not t.get("cover"):
+        try:
+            write_cover(path, fetch_bytes(hit["cover"]))
+        except Exception:
+            pass
+    return hit["album"]
+
+
 def fetch_bytes(url):
     import urllib.request
     req = urllib.request.Request(url, headers={"User-Agent": net.APP_UA})

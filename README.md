@@ -52,14 +52,37 @@ Logs are stored in the same `yt-dlp-gui` folder, and settings in `%APPDATA%\yt-d
   18-45 s). It only moves while the app is the active window; turn it off in the music menu ("Moving space
   background").
 * While a Library track is loaded, a small player with the track's cover art sits under the visualizer: pause,
-  skip and scrub from any page; click the cover or title to jump to the Library. Timeline and volume bars jump to
-  wherever you click.
+  skip and scrub from any page; click the cover or title for the Now Playing screen. Timeline and volume bars jump
+  to wherever you click.
 * One **Download** page: paste or drop anything in the bar at the top; the page switches to the right service's
   settings by itself (the YouTube / SoundCloud / Spotify / TIDAL buttons show a service's settings directly).
 * The boot intro can be turned off in the music menu. A click or any key skips it.
 * **Background music:** put the track in `ytdlp_gui/assets/music/` (MP3, FLAC, WAV or OGG) and it is built into the app.
   Users can mute it, change the volume, or pick their own track from the music button.
 * Fonts: Orbitron, Varela Round, Silkscreen and JetBrains Mono (SIL Open Font License, see `ytdlp_gui/assets/fonts`).
+
+## Library: Tags & sorting and Listening
+
+The switch at the top of the Library page has two views. **Tags & sorting** (opens first) is the tag editor: search,
+filters, tags and cover art written into the files, renaming, rekordbox export. **Listening** plays your music the way
+Apple Music / iTunes does:
+
+* **Recently Added, Artists, Albums, Songs** and a search box (title, artist, album). Albums are grouped from the tags;
+  an album with many different artists becomes a "Various Artists" compilation, and "feat." guests don't split an
+  artist. Songs without an album tag sit under "Unknown Album" - **Look up their albums** (or right-click on the
+  Tags & sorting page -> **Fill in missing albums**) finds them in the iTunes / Deezer catalogs and writes the album,
+  plus the year and cover art when those are missing too.
+* **Playlists**: New Playlist (type the name right away), drag songs or whole albums onto a playlist in the sidebar,
+  drag to reorder inside it, Delete removes. Export a playlist to rekordbox (XML) or as M3U. Kept in
+  `playlists.json` in the settings folder.
+* **Up Next** (the list button, top right): Play Next / Add to Queue from any right-click menu, drag to reorder,
+  double-click to jump. **Shuffle** and **Repeat** (off / all / one) are remembered.
+* **Now Playing**: click the cover in the player bar (or the sidebar mini player) for the big cover, the controls and
+  the visualizer filling the page.
+* Space plays / pauses, Ctrl/Cmd+F searches. Songs can also be dragged out into rekordbox or Finder / Explorer.
+
+Soulseek downloads keep the album tag from the file when the playlist doesn't know it (Spotify playlists don't), and
+when neither has one the album is looked up online.
 
 ## Cut a part of a long video or mix
 
