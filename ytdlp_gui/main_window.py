@@ -26,7 +26,7 @@ from .paths import CONFIG_DIR, IS_WIN, LOG_DIR, SETTINGS_FILE, TEMP_DIR, downloa
 from .runner import Runner, in_thread
 from .services import (Obj, cover_url, cut_args, cut_range, dur_filter_args, fmt_diff, fmt_dur, fmt_quality, fmt_vcodec, meta_value,
                        extract_links, read_playlist_file, safe_name, search_args, search_query, site_of, song_name,
-                       save_spotify_cache, spotify_tracks, tidal_tracks, to_float)
+                       save_spotify_cache, spotify_tracks, tidal_tracks, to_float, yt_block)
 from .backdrop import Backdrop, Visualizer
 from .theme import T, app_icon, hacker, light, theme_name
 from .widgets import (ElidedLabel, LogView, Logo, Marquee, NavItem, Scanlines, SpeakerButton, Table, button, card,
@@ -361,7 +361,10 @@ class MainWindow(QMainWindow):
         self.current_page = "yt"
         self.job_ctx = None            # the page (or Convert) whose job is running
         self.job_queue = deque()       # (page, start function, what) waiting for their turn
-        self.prefs = {"PlayerVolume": 0.8, "LibraryFolders": [], "Rbxport": "", "RenamePattern": "", "RekordboxXml": "", "Theme": "space", "Music": True, "Volume": 0.35, "MusicFile": "", "Intro": True, "MovingBg": True}
+        self.prefs = {"PlayerVolume": 0.8, "LibraryFolders": [], "Rbxport": "", "RenamePattern": "", "RekordboxXml": "", "Theme": "space", "Music": True, "Volume": 0.35, "MusicFile": "", "Intro": True, "MovingBg": True,
+                      # every key must be listed here, or it isn't read back after a restart
+                      "SlskUser": "", "SlskPass": "", "SlskPort": 0, "SlskAuto": False,
+                      "Shuffle": False, "Repeat": "off", "AlbumSort": "Artist"}
         self.music = Music()
         self.player = Player()
 
@@ -433,6 +436,7 @@ class MainWindow(QMainWindow):
         self.resize(1040, 820)
         self.start_page = "yt"
         self.load_settings()
+        self.libpage.listen.apply_prefs()      # shuffle / repeat / album sort from the saved settings
         self.backdrop.set_moving(self.prefs.get("MovingBg", True))
         self.set_yt_mode(self.yt.mode)
         for c in self.ctxs.values():
@@ -1696,13 +1700,22 @@ class MainWindow(QMainWindow):
             out.append(tr)
         return out
 
+    def slsk_account(self, c, new=False):
+        """No login yet: take the one sockseek's file still has, or make an account (Soulseek creates it on the
+        first login) - no login box. Your own name can be set under 'Soulseek login...'."""
+        user, pw = ("", "") if new else soulseek.read_config()
+        if user and pw:
+            self.prefs.update(SlskUser=user, SlskPass=pw)
+        else:
+            user, pw = soulseek.make_account()
+            self.prefs.update(SlskUser=user, SlskPass=pw, SlskAuto=True)
+            c.log.add(f"> Made a Soulseek account for you: \"{user}\" (change it under Soulseek login...)", "Accent")
+        self.save_settings()
+
     def slsk_ready(self, c, go, give_up):
-        """Login + sockseek installed, then go(). give_up(why) when there is no login or no sockseek."""
+        """Login + sockseek installed, then go(). give_up(why) when there is no sockseek."""
         if not soulseek.has_login(self.prefs):
-            c.log.add("> Soulseek needs a login (user name + password)...", "Accent")
-            if not self.soulseek_login():
-                give_up("login")
-                return
+            self.slsk_account(c)
         if tools.find("sockseek"):
             go()
             return
@@ -1845,7 +1858,11 @@ class MainWindow(QMainWindow):
             self.save_run_log(self.run.name, self.run_header("download"))
             self.log_saved(c.log)
         self.file_log = None
-        if kind == "login":
+        if kind == "login" and self.prefs.get("SlskAuto"):
+            self.slsk_account(c, new=True)      # the made-up name was taken: make another one
+            set_status(c.status, "That Soulseek name was taken - made a new one. Press Download (or Check) again",
+                       "warn")
+        elif kind == "login":
             def ask():
                 if self.soulseek_login(msg):
                     set_status(c.status, "Soulseek login saved - press Download (or Check) again", "success")
@@ -2167,7 +2184,7 @@ class MainWindow(QMainWindow):
                 m.index += 1
                 if tr.status == "skip" or tr.slsk in ("done", "missing"):
                     continue
-                tr.stage, tr.got, tr.video, tr.path = 0, False, "", None
+                tr.stage, tr.got, tr.video, tr.path, tr.block = 0, False, "", None, None
                 tr.stages = self.stages_for(tr, m.stages)
                 tr.file = self.match_file(m, tr)
                 c.log.add(f"[{m.index}/{m.total}] {tr.file.name}", "Text")
@@ -2245,6 +2262,8 @@ class MainWindow(QMainWindow):
             tr.got = True
         if line.startswith("ERROR"):
             m.ctx.log.add(f"    {line}", "Danger")
+            if yt_block(line):
+                tr.block = yt_block(line)
 
     def _match_exit(self, code, tr):
         m = self.mt
@@ -2278,7 +2297,11 @@ class MainWindow(QMainWindow):
             m.missing.append(tr.file.name)
             tr.status = "missing"
             self.update_song_row(tr)
-            m.ctx.log.add("    not found - no result with the same length", "Warn")
+            if tr.block:
+                m.blocked = (m.blocked or 0) + 1
+                m.ctx.log.add(f"    not downloaded - {tr.block}", "Warn")
+            else:
+                m.ctx.log.add("    not found - no result with the same length", "Warn")
             m.cur = None
         self.start_next_match()
 
@@ -2382,6 +2405,9 @@ class MainWindow(QMainWindow):
         """One line of advice for what's left, matching where the songs were looked for."""
         if not (m.missing or m.failed):
             return ""
+        if m.blocked:
+            return ("YouTube refused some look-ups (bot check) - this usually means a VPN: turn it off for the "
+                    "download, or choose your browser under 'Browser login' so YouTube sees you're logged in")
         if m.stages == [] and not m.failed and c.source and val(c.source, MATCH_SOURCES) == ["slsk"]:
             return ("songs not on Soulseek: pick 'Soulseek, then YouTube Music' under Find the songs on and press "
                     "Download again, or select them and use Search... / Paste link...")
@@ -2649,7 +2675,7 @@ class MainWindow(QMainWindow):
         k = self.chk
         k.running += 1
         source = tr.stages[tr.stage]
-        tr.status, tr.cand = "checking", None
+        tr.status, tr.cand, tr.block = "checking", None, None
         self.update_song_row(tr)
         query = tr.isrc if source == "isrc" else search_query(tr)
         a = (["--no-warnings", "--color", "never", "-f", self.audio_sel(k.ctx), "--max-downloads", "1", "--print", PRINT_FMT]
@@ -2660,6 +2686,8 @@ class MainWindow(QMainWindow):
             if src == "out" and len(p) >= 5 and not tr.cand:
                 tr.cand = Obj(id=p[0], title=p[1], channel=p[2], dur=to_float(p[3]), url=p[4],
                               q=fmt_quality(p[5], p[6]) if len(p) >= 7 else "")
+            elif src != "out" and line.startswith("ERROR") and yt_block(line):
+                tr.block = yt_block(line)
 
         def on_exit(code, tr):
             k = self.chk
@@ -2667,6 +2695,10 @@ class MainWindow(QMainWindow):
             source = tr.stages[tr.stage]
             if source == "isrc":
                 source = "ytm"
+            if not tr.cand and tr.block and not self.cancelled:
+                # YouTube refused to open the videos (not 'no result'): the plain search list still works
+                self.start_check_flat(tr)
+                return
             if tr.cand:
                 tr.url, tr.url_source = tr.cand.url, source
                 tr.match_title = f"{tr.cand.title}  ({tr.cand.channel})" if tr.cand.channel else tr.cand.title
@@ -2682,6 +2714,43 @@ class MainWindow(QMainWindow):
             else:
                 tr.status = "missing"
                 k.done += 1
+            self.update_song_row(tr)
+            self._check_progress(k)
+            self.start_check_workers()
+        self.start_tool(self.ytdlp, a, on_line, on_exit, tr)
+
+    def start_check_flat(self, tr):
+        """Find the song from YouTube's search list alone (no video is opened, so no audio quality), for when
+        YouTube refuses the full look-up - the same list the Search... window shows."""
+        k = self.chk
+        k.running += 1
+        k.blocked = (k.blocked or 0) + 1
+        want = to_float(tr.dur)
+        hits = []
+        a = (["--no-warnings", "--color", "never", "--flat-playlist", "--print", PRINT_FMT] + self.cookie_args(k.ctx)
+             + search_args(search_query(tr), "yt", 10))
+
+        def on_line(line, src, tr):
+            p = line.split("\t")
+            if src == "out" and len(p) >= 5:
+                hits.append(Obj(id=p[0], title=p[1], channel=p[2], dur=to_float(p[3]), url=p[4]))
+
+        def on_exit(code, tr):
+            k.running -= 1
+            ok = [h for h in hits if not want or (h.dur and abs(h.dur - want) <= 15)]
+            if ok and not self.cancelled:
+                h = min(ok, key=lambda h: abs(h.dur - want) if want else 0)
+                tr.url, tr.url_source = h.url, "yt"
+                tr.match_title = f"{h.title}  ({h.channel})" if h.channel else h.title
+                tr.match_dur, tr.src_q = h.dur, "quality unknown"
+                tr.status = "found-yt"
+                k.ctx.log.add(f"    {song_name(tr)}: {tr.block} - found it in the search list instead "
+                              f"({fmt_diff(want, h.dur) or 'length unknown'})", "Warn")
+            else:
+                tr.status = "pending" if self.cancelled else "missing"
+                if not self.cancelled:
+                    k.ctx.log.add(f"    {song_name(tr)}: {tr.block}", "Warn")
+            k.done += 1
             self.update_song_row(tr)
             self._check_progress(k)
             self.start_check_workers()
@@ -2737,6 +2806,11 @@ class MainWindow(QMainWindow):
             text = "Check: " + " · ".join(parts)
             fix = (" - for those, try 'Soulseek, then YouTube Music'" if slsk_only and n.get("not-slsk")
                    else " - fix them with Search... / Paste link..., then press Download")
+        if k.blocked:
+            text += f" · YouTube blocked {k.blocked} look-up(s)"
+            c.log.add("    YouTube refused to open some videos (bot check). Those songs were matched from the search "
+                      "list only, so their quality is unknown and the download may be refused too. This usually means "
+                      "a VPN: turn it off for downloads, or choose your browser under 'Browser login'.", "Warn")
         if c.unread:
             text = f"{c.unread} song(s) COULD NOT BE READ - press Check again in a minute. " + text
         if open_n or c.unread:

@@ -1229,6 +1229,9 @@ class MiniPlayer(QFrame):
         if dur and not self.seeking:
             self.seek.setValue(int(min(1.0, pos / dur) * 1000))
         self.time.setText(f"{fmt_dur(pos) or '0:00'} / {fmt_dur(dur) or '0:00'}")
-        self.b_play.setIcon(self.icons["play" if p.paused else "pause"])
+        state = "play" if p.paused else "pause"
+        if getattr(self, "_state", None) != state:          # a new icon means a redraw: only when it changes
+            self._state = state
+            self.b_play.setIcon(self.icons[state])
         if not self.isVisible():
             self.show()

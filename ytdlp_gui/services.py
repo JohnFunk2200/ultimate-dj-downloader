@@ -166,6 +166,22 @@ def search_query(tr) -> str:
     return f"{artists} {title}".strip()
 
 
+def yt_block(text: str) -> str:
+    """A short reason when YouTube refused yt-dlp (which is different from 'no result'), else ''."""
+    t = (text or "").lower()
+    if "not a bot" in t or "sign in to confirm" in t:
+        return "YouTube asked to confirm you're not a bot - usually because of a VPN"
+    if "429" in t or "too many requests" in t:
+        return "YouTube is limiting this connection (too many requests) - wait a bit or turn the VPN off"
+    if "http error 403" in t:
+        return "YouTube refused the request (HTTP 403) - VPN, or yt-dlp needs an update"
+    if "challenge" in t or "javascript runtime" in t or "js runtime" in t:
+        return "YouTube's player check failed - update yt-dlp and deno under Tools & updates"
+    if "requested format is not available" in t or "only images are available" in t:
+        return "YouTube gave no audio for it - usually a VPN block, or yt-dlp needs an update"
+    return ""
+
+
 def search_args(query: str, source: str, count: int = 5) -> list:
     if source == "isrc":     # exact recording by its ISRC code (the length filter weeds out junk results)
         return ["-I", "1:3", "https://music.youtube.com/search?q=" + urllib.parse.quote(query, safe="") + "#songs"]

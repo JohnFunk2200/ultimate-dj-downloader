@@ -775,14 +775,33 @@ class CoverView(QWidget):
         super().__init__()
         self.images = []
         self.radius = radius
+        self._pm, self._key = None, None
         self.setFixedSize(size, size)
 
     def set_images(self, images):
-        self.images = list(images)
+        images = list(images)
+        if [id(i) for i in images] == [id(i) for i in self.images] and self._pm is not None:
+            return                                   # same pictures: nothing to redraw
+        self.images = images
+        self._pm = None
         self.update()
 
     def paintEvent(self, e):
-        p = QPainter(self)
+        # scaling a big cover down is slow, so it is drawn once per size and picture and then only copied
+        # (Now Playing redraws everything under the visualizer 30 times a second)
+        dpr = self.devicePixelRatioF()
+        key = (self.width(), self.height(), dpr)
+        if self._pm is None or self._key != key:
+            self._key = key
+            self._pm = QPixmap(int(self.width() * dpr), int(self.height() * dpr))
+            self._pm.setDevicePixelRatio(dpr)
+            self._pm.fill(Qt.transparent)
+            pp = QPainter(self._pm)
+            self._render(pp)
+            pp.end()
+        QPainter(self).drawPixmap(0, 0, self._pm)
+
+    def _render(self, p):
         p.setRenderHint(QPainter.Antialiasing)
         r = QRectF(self.rect()).adjusted(2, 1, -2, -5)
         sh = QPainterPath()
@@ -1496,13 +1515,21 @@ class NowPlaying(QWidget):
         self.page = page
         self.img = None
         self.blur = None
+        self._bg = None
         self.seeking = False
+        self.setObjectName("np")                   # the moving background behind it needn't be redrawn
         grid = QGridLayout(self)
         grid.setContentsMargins(0, 0, 0, 0)
         from .backdrop import Visualizer
         win = page.win
+        # the visualizer is placed by hand inside the rounded corners and draws this page's background itself,
+        # so it is solid: its 30 frames a second don't make Qt redraw everything underneath
         self.viz = Visualizer(win.audible_samples, big=True)
-        grid.addWidget(self.viz, 0, 0)
+        self.viz.setParent(self)
+        self.viz.setAttribute(Qt.WA_OpaquePaintEvent)
+        self.viz.under = lambda: (self._ensure_bg(), self.viz.pos())
+        self.viz.lower()
+        self.viz.show()
         content = QWidget()
         grid.addWidget(content, 0, 0)
         v = QVBoxLayout(content)
@@ -1588,15 +1615,32 @@ class NowPlaying(QWidget):
             small = img.scaled(14, 14, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
             self.blur = small.scaled(140, 140, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
         self.cover.set_images([img])
+        self._bg = None
         self.update()
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
+        self._bg = None
+        self.viz.setGeometry(self.rect().adjusted(16, 16, -16, -16))
         n = int(max(180, min(400, self.height() * 0.55, self.width() * 0.36)))
         self.cover.setFixedSize(n, n)
 
+    def _ensure_bg(self):
+        """The finished background as one picture (rebuilt only for a new cover or size)."""
+        dpr = self.devicePixelRatioF()
+        if self._bg is None or self._bg.size() != self.size() * dpr:
+            self._bg = QPixmap(int(self.width() * dpr), int(self.height() * dpr))
+            self._bg.setDevicePixelRatio(dpr)
+            self._bg.fill(Qt.transparent)
+            pp = QPainter(self._bg)
+            self._render_bg(pp)
+            pp.end()
+        return self._bg
+
     def paintEvent(self, e):
-        p = QPainter(self)
+        QPainter(self).drawPixmap(0, 0, self._ensure_bg())
+
+    def _render_bg(self, p):
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         r = QRectF(self.rect())
         path = QPainterPath()
@@ -1694,11 +1738,17 @@ class ListeningView(QWidget):
         QShortcut(QKeySequence.Find, self, activated=lambda: (self.search.setFocus(), self.search.selectAll()),
                   context=Qt.WidgetWithChildrenShortcut)
         self.player.vol.setValue(lib.vol.value())
-        q = self.queue
-        q.shuffle = bool(self.win.prefs.get("Shuffle"))
-        q.repeat = self.win.prefs.get("Repeat") if self.win.prefs.get("Repeat") in CL.PlayQueue.REPEATS else "off"
-        self.sync_modes()
+        self.apply_prefs()
         self.sync_now()
+
+    def apply_prefs(self):
+        p = self.win.prefs
+        self.queue.shuffle = bool(p.get("Shuffle"))
+        self.queue.repeat = p.get("Repeat") if p.get("Repeat") in CL.PlayQueue.REPEATS else "off"
+        sort = p.get("AlbumSort") if p.get("AlbumSort") in GridPage.SORTS else "Artist"
+        if self.p_albums.sort.currentText() != sort:
+            self.p_albums.sort.setCurrentText(sort)
+        self.sync_modes()
 
     # ------------------------------------------------------------ building blocks
     def icon(self, kind, color, size=18):
@@ -2180,7 +2230,9 @@ class ListeningView(QWidget):
         dur, pos = (p.duration, p.position) if playing else (0, 0)
         kind = "play" if (not playing or p.paused) else "pause"
         for bar, big in ((self.player, False), (self.now, True)):
-            bar.b_play.setIcon(self.icon(kind, qc("OnAccent").name(), 24 if big else 18))
+            if getattr(bar, "_state", None) != kind:        # setIcon always redraws: only when it changes
+                bar._state = kind
+                bar.b_play.setIcon(self.icon(kind, qc("OnAccent").name(), 24 if big else 18))
             if dur and not bar.seeking:
                 bar.seek.setValue(int(min(1.0, pos / dur) * 1000))
             elif not playing:

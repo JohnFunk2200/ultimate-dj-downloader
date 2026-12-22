@@ -7,7 +7,7 @@ visualizer animates, and it pauses when the window is hidden or minimized.
 import math
 import random
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import (QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
                            QRadialGradient)
 from PySide6.QtWidgets import QWidget
@@ -251,14 +251,33 @@ class SpaceDrift:
     def _proj(self, s):
         return self.vx + s[0] / s[2] * self.w * 0.32, self.vy + s[1] / s[2] * self.h * 0.32
 
+    def rects(self):
+        """Where the stars (with their halos) and the shooting star are right now: (left, top, right, bottom)."""
+        out = []
+        for s in self.stars:
+            x, y = self._proj(s)
+            near = 1.0 - s[2]
+            r = (0.45 + 1.5 * near ** 1.4) * (4.5 if near > 0.72 else 1.0) + 2
+            out.append((int(x - r), int(y - r), int(x + r) + 2, int(y + r) + 2))
+        sh = self.shooting
+        if sh:
+            hx, hy = sh["x"] + sh["dx"] * sh["v"] * sh["age"], sh["y"] + sh["dy"] * sh["v"] * sh["age"]
+            tx, ty = hx - sh["dx"] * sh["tail"], hy - sh["dy"] * sh["tail"]
+            out.append((int(min(hx, tx)) - 9, int(min(hy, ty)) - 9, int(max(hx, tx)) + 10, int(max(hy, ty)) + 10))
+        return out
+
     def pan(self):
         """Slow sway of the nebula (a Lissajous loop of a few minutes)."""
         return (self.PAN * math.sin(self.t / 47.0), self.PAN * 0.6 * math.sin(self.t / 61.0 + 1.3))
 
-    def paint(self, p):
+    def paint(self, p, clip=None):
         p.setPen(Qt.NoPen)
+        if clip is not None:
+            cl, ct, cr, cb = clip.left() - 10, clip.top() - 10, clip.right() + 10, clip.bottom() + 10
         for s in self.stars:
             x, y = self._proj(s)
+            if clip is not None and not (cl <= x <= cr and ct <= y <= cb):
+                continue                                             # outside what is being redrawn
             near = 1.0 - s[2]
             born = min(1.0, (1.0 - s[2]) / 0.12)                     # fade in as it appears
             a = (40 + 210 * near ** 1.5) * born * (0.85 + 0.15 * math.sin(self.t * 1.7 + s[3]))
@@ -304,6 +323,26 @@ class Backdrop(QWidget):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         self._last = None
+        self._pan_px = None
+        self._covers, self._covers_age = [], 99
+
+    # The frosted panels (cards, sidebar, Now Playing) hide what is behind them, and they would all have to be
+    # redrawn for every star that moves under them. So only the stars in the open space are redrawn each frame;
+    # everything is redrawn when the nebula has swayed a whole pixel (about once a second).
+    COVER_NAMES = ("card", "side", "cmdbar", "np")
+
+    def _covered(self):
+        self._covers_age += 1
+        if self._covers_age > 20:                                    # once a second is plenty
+            self._covers_age = 0
+            out = []
+            for wdg in self.findChildren(QWidget):
+                if wdg.objectName() in self.COVER_NAMES and wdg.isVisible():
+                    pt = wdg.mapTo(self, QPoint(0, 0))
+                    if wdg.width() > 56 and wdg.height() > 56:                       # not the round corners:
+                        out.append((pt.x() + 8, pt.y() + 8, pt.x() + wdg.width() - 8, pt.y() + wdg.height() - 8))
+            self._covers = out
+        return self._covers
 
     def set_moving(self, on):
         self.moving = bool(on) and theme_name() == "space"
@@ -324,8 +363,23 @@ class Backdrop(QWidget):
             self._last = None                      # paused: don't jump ahead when it comes back
             return
         if self.drift:
+            before = self.drift.rects()
             self.drift.step(dt)
-            self.update()
+            dpr = self.devicePixelRatioF()
+            ox, oy = self.drift.pan()
+            px = (round(ox * dpr), round(oy * dpr))
+            self._since_full = getattr(self, "_since_full", 0) + 1
+            if px != self._pan_px or self._since_full >= 20:     # and at least once a second, for the hidden stars
+                self._pan_px, self._since_full = px, 0
+                self.update()
+                return
+            covers = self._covered()
+            for l, t, r, b in before + self.drift.rects():
+                for cl, ct, cr, cb in covers:
+                    if l >= cl and t >= ct and r <= cr and b <= cb:
+                        break                              # hidden behind a panel
+                else:
+                    self.update(l, t, r - l, b - t)
 
     def paintEvent(self, e):
         name = theme_name()
@@ -337,9 +391,11 @@ class Backdrop(QWidget):
                 self.drift = SpaceDrift(w, h)
             p = QPainter(self)
             ox, oy = self.drift.pan()
+            dpr = self.devicePixelRatioF()
+            ox, oy = round(ox * dpr) / dpr, round(oy * dpr) / dpr          # whole pixels: crisp, and fewer redraws
             p.drawPixmap(QPointF(-pad + ox, -pad + oy), self._pm)
             p.setRenderHint(QPainter.Antialiasing)
-            self.drift.paint(p)
+            self.drift.paint(p, e.rect())
             return
         if self._pm is None or self._pm.size() != self.size():
             self._pm = render_backdrop(name, w, h)
@@ -454,6 +510,10 @@ class Sparks:
         q.end()
 
 
+BIG_RES = 1.0          # resolution of the Now Playing particle trails (x the window scale, max): soft glow,
+                       # so 1.0 looks the same on Retina and costs a quarter of the pixels of 2.0
+
+
 class Visualizer(QWidget):
     """Small animated panel in the sidebar that moves with the music, styled per look."""
 
@@ -467,6 +527,8 @@ class Visualizer(QWidget):
         from .analysis import Spectrum
         self.source = source
         self.big, self.follow = big, follow
+        self.under = None         # big: () -> (pixmap, offset) of what is behind it, drawn here so Qt needn't
+                                  # redraw the widgets underneath 30 times a second
         self.spec = Spectrum(self.BARS)
         self.levels = [0.0] * self.BARS
         self.peaks = [0.0] * self.BARS
@@ -484,6 +546,14 @@ class Visualizer(QWidget):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         self.timer.start(33)
+
+    def event(self, e):
+        r = super().event(e)
+        # the style sheet clears "solid" when it styles the widget: set it again (big one, background drawn here)
+        if self.under is not None and e.type() in (QEvent.Polish, QEvent.Show) and \
+                not self.testAttribute(Qt.WA_OpaquePaintEvent):
+            self.setAttribute(Qt.WA_OpaquePaintEvent)
+        return r
 
     def _tick(self):
         w = self.window()
@@ -509,7 +579,7 @@ class Visualizer(QWidget):
             dpr = self.devicePixelRatioF()
             # the big one runs the same little simulation (~420 px wide) drawn larger: same motion, bigger glow
             k = max(1.0, self.width() / 420) if self.big else 1.0
-            size = (self.width() / k, self.height() / k, dpr * k if not self.big else k * min(dpr, 1.5))
+            size = (self.width() / k, self.height() / k, dpr * k if not self.big else k * min(dpr, BIG_RES))
             if self.sparks_sim is None or self.sparks_sim.size != size:
                 self.sparks_sim = Sparks(size[0], size[1], size[2], self.BARS)
             self.sparks_sim.step(lv, self.beat if not idle else 0.0, self.t)
@@ -526,6 +596,10 @@ class Visualizer(QWidget):
 
         beat = getattr(self, "beat", 0.0)
         if self.big:
+            if self.under:
+                pm, off = self.under()
+                if pm is not None:
+                    p.drawPixmap(-off, pm)
             self._paint_big(p, w, h, name, lv, beat)
         elif name == "space":
             path = QPainterPath()

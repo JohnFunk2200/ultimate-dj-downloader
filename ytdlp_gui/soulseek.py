@@ -37,6 +37,30 @@ def has_login(prefs) -> bool:
     return bool(prefs.get("SlskUser")) and bool(prefs.get("SlskPass"))
 
 
+def read_config():
+    """(user, password) from sockseek.conf, or ('', ''). Versions before 3.2.1 forgot the login after a restart,
+    but this file kept it."""
+    try:
+        vals = {k.strip(): v.strip() for k, v in (line.split("=", 1) for line in CONF.read_text("utf-8").splitlines()
+                                                  if "=" in line)}
+        return vals.get("username", ""), vals.get("password", "")
+    except (OSError, ValueError):
+        return "", ""
+
+
+_WORDS = ("crate", "digger", "vinyl", "needle", "groove", "bassline", "tape", "deck", "loop", "echo", "dub",
+          "tempo", "fader", "booth", "warehouse", "lowend", "basement", "afterhours", "sunrise", "selector")
+
+
+def make_account():
+    """A new Soulseek account: a made-up name like 'vinylbooth4821' and a strong random password. Soulseek
+    creates the account the first time it logs in, so nothing needs signing up."""
+    import secrets
+    r = secrets.SystemRandom()
+    a, b = r.sample(_WORDS, 2)
+    return f"{a}{b}{r.randint(1000, 9999)}", secrets.token_urlsafe(14)
+
+
 def write_config(user: str, password: str) -> Path:
     """Login for sockseek, readable only by this user (never put on the command line, where other
     programs could see it)."""

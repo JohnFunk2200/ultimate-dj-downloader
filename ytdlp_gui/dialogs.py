@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QDialog, QGridLayout, QMessageBox, QVBoxLayout
 from . import tools
 from .paths import TOOLS_DIR
 from .runner import in_thread
-from .services import fmt_diff, fmt_dur, fmt_quality, search_args, search_query, to_float, youtube_search_url
+from .services import fmt_diff, fmt_dur, fmt_quality, search_args, search_query, to_float, youtube_search_url, yt_block
 from .theme import C
 from .widgets import ElidedLabel, Table, button, hbox, label, line_edit, progress, set_progress, set_status
 
@@ -104,6 +104,7 @@ class SearchDialog(QDialog):
         for j in self.jobs:
             j.stop()
         self.jobs, self.rows, self.seen, self.results = [], {}, set(), []
+        self.block = ""
         self.running = 0
         self.table.setRowCount(0)
         q = self.query.text().strip()
@@ -124,6 +125,8 @@ class SearchDialog(QDialog):
     def _on_line(self, line, src, st):
         if self.closed or st["gen"] != self.gen:
             return
+        if src != "out" and line.startswith("ERROR") and yt_block(line):
+            st["block"] = yt_block(line)
         p = line.split("\t")
         if src != "out" or len(p) < 5 or p[0] in self.seen:
             return
@@ -156,6 +159,8 @@ class SearchDialog(QDialog):
     def _on_exit(self, code, st):
         if self.closed or st["gen"] != self.gen:
             return
+        if st.get("block") and st["label"] != "YouTube":
+            self.block = st["block"]
         if st["label"] == "YouTube":
             # the quick YouTube list has no audio info - look it up for those rows afterwards
             ids = [k for k, r in self.rows.items() if r["source"] == "YouTube"]
@@ -169,7 +174,10 @@ class SearchDialog(QDialog):
         self.running -= 1
         if self.running <= 0:
             n = len(self.results)
-            if n:
+            if n and getattr(self, "block", ""):
+                set_status(self.status, f"{n} result(s) from the YouTube search list - {self.block}, so YouTube Music "
+                                        "and the audio quality are missing.", "warn")
+            elif n:
                 set_status(self.status, f"{n} result(s) - green length = matches the original. Double-click one to use it.", "muted")
             else:
                 set_status(self.status, "Nothing found. Try other words (e.g. just the title), 'In browser', "
@@ -178,6 +186,8 @@ class SearchDialog(QDialog):
     def _on_quality(self, line, src, st):
         if self.closed or st["gen"] != self.gen:
             return
+        if src != "out" and line.startswith("ERROR") and yt_block(line):
+            st["block"] = yt_block(line)
         p = line.split("\t")
         if src == "out" and len(p) >= 3 and p[0] in self.rows:
             r = self.rows[p[0]]
@@ -385,8 +395,9 @@ class SoulseekDialog(QDialog):
         v.setSpacing(10)
         v.addWidget(label("Soulseek login", "title"))
         v.addWidget(label("Songs are looked up on Soulseek by artist, title and length, and the best file is picked "
-                          "(FLAC or 320 kbps first). New to Soulseek? Pick any user name and password - the account is "
-                          "made the first time you log in. Only download music you are allowed to.", "subtitle", wrap=True))
+                          "(FLAC or 320 kbps first). You don't need this box: the app makes an account by itself. To use "
+                          "your own, enter it here (a new name makes a new account the first time it logs in). "
+                          "Only download music you are allowed to.", "subtitle", wrap=True))
         g = QGridLayout()
         g.setHorizontalSpacing(12)
         g.setVerticalSpacing(8)
@@ -433,5 +444,6 @@ class SoulseekDialog(QDialog):
         if "\n" in user or "\n" in pw:
             set_status(self.status, "No line breaks, please.", "warn")
             return
-        self.prefs.update(SlskUser=user, SlskPass=pw, SlskPort=int(port) if port else 0)
+        auto = bool(self.prefs.get("SlskAuto")) and user == self.prefs.get("SlskUser") and pw == self.prefs.get("SlskPass")
+        self.prefs.update(SlskUser=user, SlskPass=pw, SlskPort=int(port) if port else 0, SlskAuto=auto)
         self.accept()

@@ -95,9 +95,10 @@ each other.
 
 Under **Find the songs on**, pick **Soulseek, then YouTube Music** or **Soulseek only**. The app then:
 
-* downloads [sockseek](https://github.com/fiso64/sockseek) once (about 45 MB, Tools & updates shows it) and asks for a
-  Soulseek user name + password (**Soulseek login...**; a new name makes a new account). The login is kept in the
-  app's settings folder only, never on the command line.
+* downloads [sockseek](https://github.com/fiso64/sockseek) once (about 45 MB, Tools & updates shows it) and makes a
+  Soulseek account by itself the first time (a made-up name like "vinylbooth4821" and a random password - Soulseek
+  creates accounts on their first login). It is kept and reused; to use your own, enter it under
+  **Soulseek login...**. The login is kept in the app's settings folder only, never on the command line.
 * looks up every song in one sockseek run by artist, title and length, preferring **FLAC first, then MP3 320**
   (or MP3 320 first / FLAC only / anything). Searches are spaced out the way Soulseek likes, so big lists take a while.
   Songs with no result get a second, harder try (looser search, longer wait).
@@ -106,7 +107,7 @@ Under **Find the songs on**, pick **Soulseek, then YouTube Music** or **Soulseek
   YouTube Music.
 * A wrong Soulseek password stops the run right away, says so and opens the login box; the song list stays as it
   was, so just press the button again. ("INVALIDPASS" means the user name exists with another password - pick a
-  new name to make a new account.)
+  new name to make a new account. If the app made the name itself, it just makes a new one.)
 * moves, renames and tags the files like the YouTube ones (Spotify / TIDAL tags + cover), keeps their own format
   (FLAC / MP3; AIFF mode turns FLAC into AIFF), and runs the real-quality check below on each one.
 * sends what Soulseek doesn't have on to YouTube Music / YouTube (or lists it as not found).
@@ -114,6 +115,13 @@ Under **Find the songs on**, pick **Soulseek, then YouTube Music** or **Soulseek
 sockseek doesn't share files. Many Soulseek users only upload to people who share, so share a folder with a normal
 Soulseek client (SoulseekQt, Nicotine+) as well. Behind a VPN, enter the VPN's forwarded port in **Soulseek login...**.
 Only download music you are allowed to.
+
+## YouTube says "confirm you're not a bot"
+
+YouTube sometimes refuses to open videos for yt-dlp while its search still works - most often behind a VPN.
+Check then still finds the song from the search list (marked "quality unknown") and says "YouTube blocked N
+look-up(s)"; the log names the reason. Turn the VPN off for the download, or pick your browser under **Browser
+login** so yt-dlp uses your YouTube login.
 
 ## Real-quality check
 
