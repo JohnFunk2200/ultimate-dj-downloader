@@ -61,6 +61,13 @@ Logs are stored in the same `yt-dlp-gui` folder, and settings in `%APPDATA%\yt-d
   Users can mute it, change the volume, or pick their own track from the music button.
 * Fonts: Orbitron, Varela Round, Silkscreen and JetBrains Mono (SIL Open Font License, see `ytdlp_gui/assets/fonts`).
 
+## Guide (in the app)
+
+**Guide** in the sidebar explains, in plain words, how to use the app and what you get: the sound quality of each
+source (YouTube, YouTube Premium, SoundCloud, Soulseek), the YouTube login and its risks, VPNs, how Soulseek works,
+and which settings to use. The small **?** buttons next to the YouTube login, *Find the songs on* and Soulseek
+settings open it at the right section.
+
 ## Library: Tags & sorting and Listening
 
 The switch at the top of the Library page has two views. **Tags & sorting** (opens first) is the tag editor: search,

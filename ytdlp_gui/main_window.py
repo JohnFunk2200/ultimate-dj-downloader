@@ -268,7 +268,8 @@ def build_youtube(win):
     c.add_audio_fields(1)
     c.fields.addWidget(c.f_codec, 2, 0)
     c.cookies = combo(BROWSERS)
-    c.fields.addWidget(field("Browser login  (private / age-restricted / members-only)", c.cookies), 2, 1)
+    c.fields.addWidget(field("Browser login  (private / age-restricted / members-only)",
+                             hbox(c.cookies, win.help_button("youtube"))), 2, 1)
     c.cut_from, c.cut_to = line_edit("", "start  e.g. 1:02:30"), line_edit("", "end  e.g. 1:10:00")
     for e in (c.cut_from, c.cut_to):
         e.setMaximumWidth(170)
@@ -304,7 +305,8 @@ def build_soundcloud(win):
     c.items = line_edit("", "e.g. 1-10, 15, 20-")
     c.fields.addWidget(field("Only these items  (optional - leave empty for all)", c.items), 1, 0)
     c.cookies = combo(BROWSERS)
-    c.fields.addWidget(field("Browser login  (original files of Free DL tracks / Go+)", c.cookies), 1, 1)
+    c.fields.addWidget(field("Browser login  (original files of Free DL tracks / Go+)",
+                             hbox(c.cookies, win.help_button("settings"))), 1, 1)
     c.add_checks([("folder", "Playlist folder", True), ("number", "Number the files", False),
                   ("skip", "Skip downloaded ones", False), ("thumb", "Embed cover art", True), ("meta", "Embed tags", True)])
     c.fallback = check("Locked tracks (DRM / Go+): get them from YouTube Music instead", True)
@@ -318,15 +320,16 @@ def build_match(win, key, title, subtitle, placeholder, note):
     c = SitePage(win, key, title, subtitle, placeholder, True)
     c.add_audio_fields(0)
     c.source = combo(MATCH_SOURCES)
-    c.fields.addWidget(field("Find the songs on", c.source), 1, 0)
+    c.fields.addWidget(field("Find the songs on", hbox(c.source, win.help_button("quality"))), 1, 0)
     c.cookies = combo(BROWSERS)
-    c.fields.addWidget(field("YouTube login  (Premium = 256 kbps audio)", c.cookies), 1, 1)
+    c.fields.addWidget(field("YouTube login  (Premium = 256 kbps audio)", hbox(c.cookies, win.help_button("youtube"))),
+                       1, 1)
     c.slsk_q = combo(soulseek.QUALITY)
     c.slsk_q.setToolTip("Which files to prefer on Soulseek. Soulseek files keep their own format (FLAC / MP3) unless "
                         "you chose AIFF above. Every file gets a real-quality check after download.")
     c.slsk_login = button("Soulseek login...", "ghost", w=150, h=30)
     c.slsk_login.clicked.connect(lambda: win.soulseek_login())
-    c.slsk_row = field("Soulseek: prefer", hbox(c.slsk_q, c.slsk_login))
+    c.slsk_row = field("Soulseek: prefer", hbox(c.slsk_q, c.slsk_login, win.help_button("soulseek")))
     c.fields.addWidget(c.slsk_row, 2, 0, 1, 2)
     c.source.currentIndexChanged.connect(lambda *_: c.slsk_row.setVisible("slsk" in (val(c.source, MATCH_SOURCES) or [])))
     c.slsk_row.setVisible(False)
@@ -426,9 +429,13 @@ class MainWindow(QMainWindow):
         from .library_page import MiniPlayer
         self.mini = MiniPlayer(self.libpage)
         self.mini_slot.addWidget(self.mini)
+        from .guide import GuidePage
+        self.guide = GuidePage(self)
+        self.pages["guide"] = self.guide
         self.stack.addWidget(self.dl_page)
         self.stack.addWidget(self.libpage)
         self.stack.addWidget(self.cv)
+        self.stack.addWidget(self.guide)
         for c in self.ctxs.values():
             c.url.textChanged.connect(lambda *_: self.update_badge())
 
@@ -467,7 +474,8 @@ class MainWindow(QMainWindow):
             lb.setContentsMargins(12, 0, 0, 4)
             v.addWidget(lb)
         cap("MENU")
-        for key, text, color in (("dl", "Download", "Accent"), ("lib", "Library", "Glow"), ("cv", "Convert", "Hot")):
+        for key, text, color in (("dl", "Download", "Accent"), ("lib", "Library", "Glow"), ("cv", "Convert", "Hot"),
+                                 ("guide", "Guide", "Accent")):
             self.nav[key] = NavItem(key, text, color)
             self.nav[key].clicked.connect(self.show_page)
             v.addWidget(self.nav[key])
@@ -834,6 +842,18 @@ class MainWindow(QMainWindow):
         if key in self.ctxs:
             self.update_badge()
             self.cmd.setFocus()
+
+    def help_button(self, section):
+        """A small '?' next to a setting: opens the Guide at that section."""
+        b = button("?", "ghost", w=30, h=30)
+        b.setToolTip("How does this work? (opens the Guide)")
+        b.clicked.connect(lambda: self.show_guide(section))
+        return b
+
+    def show_guide(self, section=None):
+        self.show_page("guide")
+        if section:
+            self.guide.go(section)
 
     # ------------------------------------------------------------ helpers
     @property
@@ -2810,7 +2830,8 @@ class MainWindow(QMainWindow):
             text += f" · YouTube blocked {k.blocked} look-up(s)"
             c.log.add("    YouTube refused to open some videos (bot check). Those songs were matched from the search "
                       "list only, so their quality is unknown and the download may be refused too. This usually means "
-                      "a VPN: turn it off for downloads, or choose your browser under 'Browser login'.", "Warn")
+                      "a VPN: turn it off for downloads, or choose your browser under 'Browser login'. "
+                      "More in Guide > VPN.", "Warn")
         if c.unread:
             text = f"{c.unread} song(s) COULD NOT BE READ - press Check again in a minute. " + text
         if open_n or c.unread:
