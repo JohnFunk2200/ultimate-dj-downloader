@@ -7,6 +7,7 @@ mini player and the Tags & sorting page stay in step."""
 
 import hashlib
 import json
+import re
 import threading
 import time
 from collections import OrderedDict, deque
@@ -26,7 +27,7 @@ from .paths import CONFIG_DIR, DATA_DIR
 from .runner import _ensure_pump, in_thread, ui_call
 from .services import fmt_dur
 from .theme import C, light, qc, title_family, ui_family
-from .widgets import ElidedLabel, SeekSlider, WaveSeek, button, card, combo, hbox, line_edit, media_icon
+from .widgets import ElidedLabel, SeekSlider, button, card, combo, hbox, line_edit, media_icon
 
 MIME = "application/x-ultimate-dj-songs"
 PLAYLISTS_FILE = CONFIG_DIR / "playlists.json"
@@ -174,6 +175,52 @@ def draw_icon(kind, color, size=18):
     elif kind == "plus":
         p.drawLine(P(0.5, 0.2), P(0.5, 0.8))
         p.drawLine(P(0.2, 0.5), P(0.8, 0.5))
+    elif kind == "search":
+        p.drawEllipse(P(0.44, 0.44), s * 0.25, s * 0.25)
+        p.drawLine(P(0.63, 0.63), P(0.84, 0.84))
+    elif kind == "download":
+        p.drawLine(P(0.5, 0.16), P(0.5, 0.64))
+        p.drawPolyline([P(0.3, 0.46), P(0.5, 0.66), P(0.7, 0.46)])
+        p.drawLine(P(0.2, 0.84), P(0.8, 0.84))
+    elif kind == "zip":
+        p.drawRoundedRect(QRectF(s * 0.2, s * 0.14, s * 0.6, s * 0.72), s * 0.08, s * 0.08)
+        for y in (0.26, 0.38, 0.5):
+            p.drawLine(P(0.46, y), P(0.54, y))
+        p.drawRect(QRectF(s * 0.43, s * 0.56, s * 0.14, s * 0.12))
+    elif kind == "folder":
+        path = QPainterPath(P(0.12, 0.28))
+        for x, y in ((0.4, 0.28), (0.48, 0.36), (0.88, 0.36), (0.88, 0.78), (0.12, 0.78)):
+            path.lineTo(P(x, y))
+        path.closeSubpath()
+        p.drawPath(path)
+    elif kind == "gear":
+        import math
+        p.drawEllipse(P(0.5, 0.5), s * 0.14, s * 0.14)
+        p.drawEllipse(P(0.5, 0.5), s * 0.3, s * 0.3)
+        for i in range(8):
+            a = i * math.pi / 4
+            p.drawLine(P(0.5 + 0.3 * math.cos(a), 0.5 + 0.3 * math.sin(a)),
+                       P(0.5 + 0.4 * math.cos(a), 0.5 + 0.4 * math.sin(a)))
+    elif kind == "book":
+        p.drawPolyline([P(0.5, 0.26), P(0.5, 0.82)])
+        a = QPainterPath(P(0.5, 0.26))
+        a.quadTo(P(0.32, 0.16), P(0.12, 0.2))
+        a.lineTo(P(0.12, 0.76))
+        a.quadTo(P(0.32, 0.72), P(0.5, 0.82))
+        a.quadTo(P(0.68, 0.72), P(0.88, 0.76))
+        a.lineTo(P(0.88, 0.2))
+        a.quadTo(P(0.68, 0.16), P(0.5, 0.26))
+        p.drawPath(a)
+    elif kind == "convert":
+        p.drawPolyline([P(0.16, 0.38), P(0.8, 0.38)])
+        arrow(P(0.82, 0.38), 1, 0)
+        p.drawPolyline([P(0.84, 0.64), P(0.2, 0.64)])
+        arrow(P(0.18, 0.64), -1, 0)
+    elif kind == "info":
+        p.drawEllipse(P(0.5, 0.5), s * 0.36, s * 0.36)
+        p.drawLine(P(0.5, 0.46), P(0.5, 0.7))
+        p.setBrush(QColor(color))
+        p.drawEllipse(P(0.5, 0.32), s * 0.04, s * 0.04)
     elif kind == "more":
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(color))
@@ -515,7 +562,8 @@ class AlbumGrid(QListView):
 
 # ---------------------------------------------------------------- song tables
 SONG_COLS = {"num": ("#", 40), "title": ("Title", 260), "artist": ("Artist", 170), "album": ("Album", 170),
-             "time": ("Time", 58), "genre": ("Genre", 110), "year": ("Year", 56)}
+             "time": ("Time", 58), "genre": ("Genre", 110), "year": ("Year", 56), "bpm": ("BPM", 50),
+             "key": ("Key", 46), "file": ("File", 96)}
 
 
 class SongModel(QAbstractTableModel):
@@ -553,6 +601,17 @@ class SongModel(QAbstractTableModel):
             return name_of(t)
         if c == "time":
             return fmt_dur(t.get("length") or 0) or ""
+        if c == "bpm":
+            b = t.get("bpm")
+            try:
+                return str(int(round(float(b)))) if b else ""
+            except (TypeError, ValueError):
+                return str(b)
+        if c == "file":
+            if t.get("missing"):
+                return "Not downloaded"
+            from .library import quality_text
+            return quality_text(t)
         return str(t.get(c) or "")
 
     def data(self, idx, role=Qt.DisplayRole):
@@ -569,19 +628,24 @@ class SongModel(QAbstractTableModel):
             return self.page.icon("speaker", col("Accent").name(), 14)
         if role == Qt.ForegroundRole:
             if t.get("missing"):
-                return col("Muted")
+                return col("Warn") if c == "file" else col("Muted")
             if now:
                 return col("Accent")
-            if c in ("num", "time", "year") or (c in ("artist", "album", "genre")):
+            if c == "file":
+                return col("Warn") if t.get("missing") is not None and t.get("missing") else col("Success")
+            if c in ("num", "time", "year", "bpm", "key") or (c in ("artist", "album", "genre")):
                 return col("Sub")
         if role == Qt.TextAlignmentRole:
-            if c in ("num", "time", "year"):
+            if c in ("num", "time", "year", "bpm", "key"):
                 return int(Qt.AlignRight | Qt.AlignVCenter) if c != "num" else int(Qt.AlignCenter)
             return int(Qt.AlignLeft | Qt.AlignVCenter)
         if role == Qt.FontRole and c == "title" and now:
             return font(13, True)
         if role == Qt.ToolTipRole:
-            return "This file isn't in your library folders any more" if t.get("missing") else t["path"]
+            if t.get("missing"):
+                return "Not downloaded yet - Get missing songs finds it" if not t.get("gone") else \
+                    "This file isn't there any more (moved or deleted?)"
+            return t["path"]
         return None
 
     def flags(self, idx):
@@ -605,6 +669,11 @@ class SongModel(QAbstractTableModel):
         def key(t):
             if c == "time":
                 return float(t.get("length") or 0)
+            if c == "bpm":
+                try:
+                    return float(t.get("bpm") or 0)
+                except (TypeError, ValueError):
+                    return 0.0
             if c == "num":
                 return CL.track_no(t)
             return CL.sort_key(self._text(t, c, 0))
@@ -648,7 +717,7 @@ class SongTable(QTableView):
         h.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         for i, c in enumerate(cols):
             self.setColumnWidth(i, SONG_COLS[c][1])
-            if c in ("num", "time", "year"):
+            if c in ("num", "time", "year", "bpm", "key"):
                 h.setSectionResizeMode(i, QHeaderView.Fixed)
         if "title" in cols:
             h.setSectionResizeMode(cols.index("title"), QHeaderView.Stretch)
@@ -661,6 +730,8 @@ class SongTable(QTableView):
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self._menu)
         self.doubleClicked.connect(lambda idx: self.play(idx.row()))
+        self.selectionModel().selectionChanged.connect(lambda *_: page.selection_changed()
+                                                       if hasattr(page, "selection_changed") else None)
         QShortcut(QKeySequence(Qt.Key_Return), self, activated=self._enter, context=Qt.WidgetShortcut)
         if playlist:
             QShortcut(QKeySequence(Qt.Key_Delete), self, activated=self.remove_selected, context=Qt.WidgetShortcut)
@@ -893,6 +964,11 @@ class AlbumPage(QWidget):
 
 
 class PlaylistPage(QWidget):
+    """A playlist: songs you have and songs you don't yet ('missing:Artist - Title' - added from search, or not
+    found when it was downloaded). Get missing songs downloads those; Send to USB puts it on a stick."""
+
+    _extra = {}                                  # songs outside your folders (a 'Just download' folder): read once
+
     def __init__(self, page):
         super().__init__()
         self.page = page
@@ -900,34 +976,125 @@ class PlaylistPage(QWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(18, 16, 18, 8)
         v.setSpacing(12)
-        self.cover = CoverView(180)
+        self.cover = CoverView(160)
         self.title = styled(QLabel(), 26, bold=True)
         self.meta = styled(QLabel(), 13, "Sub")
+        self.note = styled(QLabel(), 13, "Sub")
+        self.note.setWordWrap(True)
         self.b_play = page.text_button("play", "Play", "primary")
         self.b_shuf = page.text_button("shuffle", "Shuffle")
-        self.b_update = page.text_button("repeat", "Update")
+        self.b_get = button("Get missing songs", "secondary", h=32)
+        self.b_get.setStyleSheet("color: #FFD58A;" if not light() else "color: #A86A00;")
+        self.b_get.setToolTip("Find and download the songs of this playlist you don't have yet")
+        self.b_update = page.text_button("repeat", "Get new songs")
+        self.b_usb = button("Send to USB  \u25be", h=32)
         self.b_more = page.icon_button("more", "More...")
         top = QHBoxLayout()
         top.setSpacing(22)
         top.addWidget(self.cover)
-        top.addLayout(header_block("Playlist", self.title, [self.meta],
-                                   [self.b_play, self.b_shuf, self.b_update, self.b_more]), 1)
+        top.addLayout(header_block("Playlist", self.title, [self.meta, self.note],
+                                   [self.b_play, self.b_shuf, self.b_get, self.b_update, self.b_usb, self.b_more]), 1)
         self.b_update.clicked.connect(lambda: self.pid and page.win.update_playlist(self.pid))
+        self.b_get.clicked.connect(lambda: self.pid and page.win.get_missing(self.pid))
+        self.b_usb.clicked.connect(self.usb_menu)
         v.addLayout(top)
-        self.table = SongTable(page, ["num", "title", "artist", "album", "time"], numbers="row", playlist=True)
+        self.add = line_edit("", "+  Add a song: type a name or paste a link - it's added without downloading")
+        self.add.returnPressed.connect(self.add_song)
+        self.filter = line_edit("", "Filter")
+        self.filter.setFixedWidth(180)
+        self.filter.textChanged.connect(lambda *_: self.pid and self.show_playlist(self.pid))
+        v.addLayout(hbox(self.add, self.filter, spacing=8))
+        self.table = SongTable(page, ["num", "title", "artist", "bpm", "key", "time", "file"], numbers="row",
+                               playlist=True)
         v.addWidget(self.table, 1)
-        self.empty = styled(QLabel("Drag songs or albums here - or right-click any song > Add to Playlist."), 13, "Sub")
+        self.empty = styled(QLabel("Drag songs or albums here - or right-click any song > Add to Playlist, or type a "
+                                   "song name above."), 13, "Sub")
         self.empty.setAlignment(Qt.AlignCenter)
+        self.empty.setWordWrap(True)
         v.addWidget(self.empty)
-        self.b_play.clicked.connect(lambda: self.table.play(0))
+        self.b_play.clicked.connect(lambda: self.table.play(next((i for i, t in enumerate(self.table.m.rows)
+                                                                  if not t.get("missing")), 0)))
         self.b_shuf.clicked.connect(self.shuffle)
         self.b_more.clicked.connect(lambda: self.pid and page.playlist_menu(
             self.pid, self.b_more.mapToGlobal(self.b_more.rect().bottomLeft())))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        narrow = self.width() < 820                    # Get Info open on a small window: room for the buttons
+        self.cover.setVisible(not narrow)
+        self.b_shuf.setText(" Shuffle" if not narrow else "")
+        self.b_shuf.setMinimumWidth(104 if not narrow else 40)
+
+    def usb_menu(self):
+        pl = self.page.playlists.get(self.pid)
+        if not pl:
+            return
+        tracks = [t for t in self.table.m.rows if not t.get("missing")]
+        lib = self.page.lib
+        m = QMenu(self)
+        m.addAction("Send to rbxport (rekordbox USB, no rekordbox needed)...",
+                    lambda: tracks and lib.send_to_rbxport(pl["name"], tracks, self.pid))
+        m.addAction("Export to rekordbox (XML)...", lambda: self.page.export_rekordbox([self.pid]))
+        m.addAction("Copy to a folder or USB stick...", lambda: tracks and lib.export_folder(pl["name"], tracks))
+        m.addAction("Export as M3U...", lambda: self.page.export_m3u(self.pid))
+        m.exec(self.b_usb.mapToGlobal(self.b_usb.rect().bottomLeft()))
 
     def shuffle(self):
         rows = [t for t in self.table.m.rows if not t.get("missing")]
         if rows:
             self.page.play_list(rows, None, self.title.text(), shuffle=True)
+
+    def add_song(self):
+        """A name -> the catalog's best match (artist - title); a Spotify / TIDAL song link -> its name; any other
+        link is kept as it is. Nothing is downloaded until Get missing songs."""
+        text = self.add.text().strip()
+        if not text or not self.pid:
+            return
+        pid = self.pid
+        self.add.clear()
+        self.add.setPlaceholderText("Looking it up...")
+
+        def work(_):
+            from .services import extract_links, site_of, spotify_tracks, tidal_tracks
+            links = extract_links(text)
+            if links:
+                u = links[0]
+                if site_of(u) in ("sp", "td") and "/track/" in u:
+                    info = spotify_tracks(u) if site_of(u) == "sp" else tidal_tracks(u, "US", None)
+                    tr = (info.get("tracks") or [None])[0]
+                    if tr:
+                        return f"{tr.artist} - {tr.title}"
+                return u
+            from . import catalog
+            songs, _albums = catalog.search(text, limit=5)
+            if songs:
+                return f"{songs[0].artist} - {songs[0].title}"
+            return text
+
+        def done(res, err):
+            self.add.setPlaceholderText("+  Add a song: type a name or paste a link - it's added without downloading")
+            entry = "missing:" + (res or text)
+            self.page.playlists.add(pid, [entry])
+            self.page.playlist_changed(pid)
+            self.page.toast(f"Added \u201c{(res or text)[:60]}\u201d - not downloaded yet")
+        in_thread(work, done)
+
+    def row_for(self, p):
+        by = self.page.coll.by_path
+        if p in by:
+            return by[p]
+        if p.startswith("missing:"):
+            text = p[8:]
+            a, _, ttl = text.partition(" - ")
+            if re.match(r"^https?://", text) or not ttl:
+                return {"path": p, "title": text, "missing": True}
+            return {"path": p, "title": ttl, "artist": a, "missing": True}
+        t = PlaylistPage._extra.get(p)
+        if t is None and Path(p).exists():
+            from .library import read_track
+            t = read_track(p) or {"path": p, "title": Path(p).stem}
+            PlaylistPage._extra[p] = t
+        return t or {"path": p, "title": Path(p).stem, "missing": True, "gone": True}
 
     def show_playlist(self, pid):
         pl = self.page.playlists.get(pid)
@@ -941,17 +1108,28 @@ class PlaylistPage(QWidget):
             where = {"sp": "Spotify", "td": "TIDAL", "sc": "SoundCloud", "yt": "YouTube"}.get(pl.get("service"), "the link")
             self.b_update.setToolTip(f"Download the songs added on {where} since last time - and try the missing ones "
                                      "again. Songs you have are skipped.\n" + src[:200])
-        by = self.page.coll.by_path
-        rows = [by.get(p) or {"path": p, "title": p[8:] if p.startswith("missing:") else Path(p).stem, "missing": True}
-                for p in pl["paths"]]
-        self.table.m.origin = pid
-        self.table.set_rows(rows, pl["name"])
+        rows = [self.row_for(p) for p in pl["paths"]]
+        q = self.filter.text().strip().lower()
+        shown = [t for t in rows if not q or q in " ".join((t.get("title") or "", t.get("artist") or "",
+                                                           t.get("album") or "")).lower()]
+        self.table.m.origin = pid if not q else ""
+        self.table.set_rows(shown, pl["name"])
         found = [t for t in rows if not t.get("missing")]
-        missing = len(rows) - len(found)
-        meta = total_time(found) + (f"  ·  {missing} not found" if missing else "")
+        missing = [t for t in rows if t.get("missing")]
+        meta = total_time(found)
+        if missing:
+            meta = f"{len(rows)} songs \u00b7 {len(found)} downloaded \u00b7 {len(missing)} not yet"
+            if found:
+                meta += " \u00b7 " + total_time(found).split(", ")[-1]
         if pl.get("updated"):
-            meta += "  ·  downloaded " + time.strftime("%d %b %Y", time.localtime(pl["updated"]))
+            meta += "  \u00b7  downloaded " + time.strftime("%d %b %Y", time.localtime(pl["updated"]))
         self.meta.setText(meta)
+        self.note.setText(pl.get("note") or "")
+        self.note.setVisible(bool(pl.get("note")))
+        gettable = [t for t in missing if not t.get("gone")]
+        self.b_get.setVisible(bool(gettable))
+        self.b_get.setText(f"Get the {len(gettable)} missing song" + ("s" if len(gettable) != 1 else ""))
+        self.b_usb.setEnabled(bool(found))
         self.empty.setVisible(not rows)
         seen, imgs = set(), []
         for t in found:
@@ -1180,25 +1358,109 @@ class ArtistsPage(QWidget):
 
 
 class SongsPage(QWidget):
+    """Songs: every song (with a filter and 'Show' for the old Tags & sorting checks), one folder of yours, or
+    the songs of one download."""
+
+    SHOWS = ["All songs", "Added in the last 7 days", "Missing cover art", "Missing album", "Missing title / artist",
+             "Low quality (under 256 kbps)", "Possible duplicates"]
+
     def __init__(self, page):
         super().__init__()
         self.page = page
+        self.all, self.rows, self.what = [], [], ("all", None)
         v = QVBoxLayout(self)
         v.setContentsMargins(18, 16, 10, 4)
         v.setSpacing(8)
+        self.title = styled(QLabel("Songs"), 24, bold=True)
         self.count = styled(QLabel(), 12, "Sub")
-        v.addLayout(hbox(styled(QLabel("Songs"), 24, bold=True), 10, self.count, "stretch"))
-        self.table = SongTable(page, ["title", "artist", "album", "time", "genre", "year"], numbers="",
+        self.show = combo(self.SHOWS)
+        self.show.setFixedWidth(230)
+        self.show.setToolTip("Show only songs that need a fix (then select them and use Get Info)")
+        self.filter = line_edit("", "Filter")
+        self.filter.setFixedWidth(200)
+        self.b_back = page.icon_button("back", "Back")
+        self.b_back.clicked.connect(page.back)
+        v.addLayout(hbox(self.b_back, self.title, 10, self.count, "stretch", self.show, self.filter))
+        self.table = SongTable(page, ["title", "artist", "album", "time", "bpm", "key", "genre", "year"], numbers="",
                                sortable=True)
         self.table.horizontalHeader().setSortIndicator(-1, Qt.AscendingOrder)
         v.addWidget(self.table, 1)
+        self.empty = styled(QLabel(""), 13, "Sub")
+        self.empty.setAlignment(Qt.AlignCenter)
+        self.empty.setWordWrap(True)
+        v.addWidget(self.empty)
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.setInterval(150)
+        self.timer.timeout.connect(self.apply)
+        self.filter.textChanged.connect(lambda *_: self.timer.start())
+        self.show.currentIndexChanged.connect(lambda *_: self.apply())
 
     def set_songs(self, songs):
+        self.all = list(songs)
+        if self.what[0] == "all":
+            self.rows = self.all
+            self.apply()
+        elif self.what[0] == "folder":
+            self.show_folder(self.what[1])
+
+    def show_all(self):
+        self.what = ("all", None)
+        self.title.setText("Songs")
+        self.b_back.hide()
+        self.show.show()
+        self.rows = self.all
+        self.apply()
+
+    def show_folder(self, folder):
+        self.what = ("folder", folder)
+        self.title.setText(Path(folder).name or folder)
+        self.b_back.hide()
+        self.show.show()
+        f = str(Path(folder)).rstrip("/\\")
+        self.rows = [t for t in self.all if t["path"].startswith(f + "/") or t["path"].startswith(f + "\\")]
+        self.apply()
+
+    def show_rows(self, rows, name):
+        self.what = ("rows", name)
+        self.title.setText(name)
+        self.b_back.show()
+        self.show.hide()
+        self.rows = list(rows)
+        self.apply()
+
+    def apply(self):
+        import time as _t
+        from . import library as L
+        rows = self.rows
+        sh = self.show.currentText() if self.show.isVisible() else "All songs"
+        if sh == "Added in the last 7 days":
+            rows = [t for t in rows if t.get("added", 0) > _t.time() - 7 * 86400]
+        elif sh == "Missing cover art":
+            rows = [t for t in rows if not t.get("cover")]
+        elif sh == "Missing album":
+            rows = [t for t in rows if not t.get("album")]
+        elif sh == "Missing title / artist":
+            rows = [t for t in rows if not t.get("title") or not t.get("artist")]
+        elif sh.startswith("Low quality"):
+            rows = [t for t in rows if L.low_quality(t)]
+        elif sh == "Possible duplicates":
+            keys = L.duplicate_keys(rows)
+            rows = sorted([t for t in rows if L.norm_key(t) in keys], key=L.norm_key)
+        q = self.filter.text().strip().lower()
+        if q:
+            rows = [t for t in rows if q in " ".join((t.get("title") or "", t.get("artist") or "", t.get("album") or "",
+                                                       t.get("genre") or "", Path(t["path"]).name)).lower()]
         sb = self.table.m.sorted_by
-        self.table.set_rows(songs, "Songs")
-        if sb:
+        self.table.set_rows(rows, self.title.text())
+        if sb and sh != "Possible duplicates":
             self.table.m.sort(*sb)
-        self.count.setText(f"{len(songs)} song" + ("s" if len(songs) != 1 else ""))
+        n = len(rows)
+        self.count.setText(f"{n} song" + ("s" if n != 1 else "") + (f" of {len(self.rows)}" if n != len(self.rows) else ""))
+        self.empty.setText("" if rows else ("Nothing matches." if self.rows else
+                                            "No songs here yet." if self.what[0] != "folder" else
+                                            "No songs found in this folder (yet) - the Library may still be reading it."))
+        self.empty.setVisible(not rows)
 
 
 class SearchPage(QWidget):
@@ -1263,6 +1525,15 @@ class SearchPage(QWidget):
 
 
 # ---------------------------------------------------------------- sidebar
+def side_css():
+    return f"""QListWidget {{ background: transparent; border: none; outline: none; }}
+QListWidget::item {{ padding: 4px 6px; border-radius: 7px; color: {qc('Text').name()}; }}
+QListWidget::item:hover {{ background: {qc('NavHover').name(QColor.HexArgb) if not light() else 'rgba(255,255,255,0.7)'}; }}
+QListWidget::item:selected {{ background: {col('Accent', 70 if not light() else 55).name(QColor.HexArgb)};
+    color: {qc('Text').name()}; }}
+QListWidget QLineEdit {{ padding: 1px 4px; }}"""
+
+
 class SideList(QListWidget):
     """Library sections and playlists. Drop songs on a playlist to add them, or on New Playlist."""
 
@@ -1278,12 +1549,7 @@ class SideList(QListWidget):
         self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.setStyleSheet(f"""QListWidget {{ background: transparent; border: none; outline: none; }}
-QListWidget::item {{ padding: 4px 6px; border-radius: 7px; color: {qc('Text').name()}; }}
-QListWidget::item:hover {{ background: {qc('NavHover').name(QColor.HexArgb) if not light() else 'rgba(255,255,255,0.7)'}; }}
-QListWidget::item:selected {{ background: {col('Accent', 70 if not light() else 55).name(QColor.HexArgb)};
-    color: {qc('Text').name()}; }}
-QListWidget QLineEdit {{ padding: 1px 4px; }}""")
+        self.setStyleSheet(side_css())
 
     def _target(self, pos):
         it = self.itemAt(pos)
@@ -1487,8 +1753,7 @@ class PlayerBar(QFrame):
         for t in (self.t0, self.t1):
             t.setFixedWidth(t.fontMetrics().horizontalAdvance("-00:00") + 4)
         self.t1.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.seek = WaveSeek(1000, height=20)
-        self.seek.setFixedHeight(14)
+        self.seek = SeekSlider(1000)                   # the plain timeline (the waveform was too busy here)
         mid.addWidget(self.title)
         mid.addWidget(self.sub)
         mid.addLayout(hbox(self.t0, self.seek, self.t1, spacing=6))
@@ -1569,7 +1834,7 @@ class NowPlaying(QWidget):
         info.addWidget(self.artist)
         info.addWidget(self.album)
         info.addSpacing(18)
-        self.seek = WaveSeek(1000, height=56)
+        self.seek = SeekSlider(1000)
         self.t0, self.t1 = styled(QLabel("0:00"), 12, "Sub"), styled(QLabel("0:00"), 12, "Sub")
         self.t1.setAlignment(Qt.AlignRight)
         sk = QWidget()
@@ -1709,13 +1974,9 @@ class ListeningView(QWidget):
         bh = QHBoxLayout(browse)
         bh.setContentsMargins(0, 0, 0, 0)
         bh.setSpacing(10)
-        side, sl = card(margins=(8, 10, 6, 8), spacing=6)
-        side.setFixedWidth(212)
-        self.search = line_edit("", "Search")
-        sl.addWidget(self.search)
-        self.side = SideList(self)
-        sl.addWidget(self.side, 1)
-        bh.addWidget(side)
+        self.search = line_edit("", "Search")       # kept for the code that clears it; search is the top bar now
+        self.search.hide()
+        self.side = SideList(self)                  # lives in the window's sidebar
         content, cl = card(margins=(0, 0, 0, 0), spacing=0)
         self.pages = QStackedWidget()
         cl.addWidget(self.pages)
@@ -1723,6 +1984,21 @@ class ListeningView(QWidget):
         self.upnext = UpNextPanel(self)
         self.upnext.hide()
         bh.addWidget(self.upnext)
+        self.info = QFrame()
+        self.info.setObjectName("card")
+        self.info.setFixedWidth(330)
+        il = QVBoxLayout(self.info)
+        il.setContentsMargins(12, 10, 10, 10)
+        il.setSpacing(6)
+        self.info_cap = styled(QLabel("GET INFO"), 11, "Hot", title=True)
+        b_close = button("Close", "ghost", h=26)
+        b_close.clicked.connect(lambda: self.show_info(False))
+        il.addLayout(hbox(self.info_cap, "stretch", b_close))
+        il.addWidget(lib.editor, 1)
+        self.info.hide()
+        bh.addWidget(self.info)
+        QShortcut(QKeySequence("Ctrl+I"), self, activated=lambda: self.show_info(True),
+                  context=Qt.WidgetWithChildrenShortcut)
         self.mode.addWidget(browse)
         self.now = NowPlaying(self)
         self.mode.addWidget(self.now)
@@ -1734,8 +2010,10 @@ class ListeningView(QWidget):
         self.p_album = AlbumPage(self)
         self.p_playlist = PlaylistPage(self)
         self.p_search = SearchPage(self)
+        from .pages import HistoryPage
+        self.p_history = HistoryPage(self)
         for pg in (self.p_recent, self.p_albums, self.p_artists, self.p_songs, self.p_album, self.p_playlist,
-                   self.p_search):
+                   self.p_search, self.p_history):
             self.pages.addWidget(pg)
 
         self.build_side()
@@ -1749,8 +2027,7 @@ class ListeningView(QWidget):
         self.search.textChanged.connect(lambda *_: self.search_timer.start())
         self.covers.ready.connect(self._covers_ready)
         QShortcut(QKeySequence(Qt.Key_Space), self, activated=self.toggle_play, context=Qt.WidgetWithChildrenShortcut)
-        QShortcut(QKeySequence.Find, self, activated=lambda: (self.search.setFocus(), self.search.selectAll()),
-                  context=Qt.WidgetWithChildrenShortcut)
+        QShortcut(QKeySequence.Find, self, activated=self.focus_filter, context=Qt.WidgetWithChildrenShortcut)
         self.player.vol.setValue(lib.vol.value())
         self.apply_prefs()
         self.sync_now()
@@ -1842,23 +2119,47 @@ class ListeningView(QWidget):
             s.addItem(it)
             return it
 
-        head("Library")
-        entry("recent", None, "Recently Added", "clock")
-        entry("artists", None, "Artists", "artist")
-        entry("albums", None, "Albums", "album")
-        entry("songs", None, "Songs", "note")
+        self.find_item = entry("find", None, "Find", "search")
+        lib = self.win.library_mode()
+        if lib:
+            head("Library")
+            entry("downloaded", None, "Downloaded", "clock")
+            entry("artists", None, "Artists", "artist")
+            entry("albums", None, "Albums", "album")
+            entry("songs", None, "Songs", "note")
+        else:
+            head("Downloaded")
+            for e in self.win.history.items[:5]:
+                it = entry("dl", e["id"], e.get("name") or e.get("kind") or "Download",
+                           "zip" if e.get("dest") == "zip" else "download")
+                it.setToolTip(e.get("where") or "")
+            it = entry("downloaded", None, "All downloads", "clock")
+            it.setForeground(col("Sub"))
         head("Playlists")
         for pl in self.playlists.items:
             it = entry("pl", pl["id"], pl["name"], "playlist")
             it.setFlags(it.flags() | Qt.ItemIsEditable)
         it = entry("new", None, "New Playlist", "plus")
         it.setForeground(col("Sub"))
+        if not lib:
+            head("Your music")
+            for f in self.win.prefs.get("LibraryFolders") or []:
+                it = entry("folder", f, Path(f).name or f, "folder")
+                it.setToolTip(f)
+            it = entry("addfolder", None, "Add folder", "plus")
+            it.setForeground(col("Sub"))
         s.blockSignals(False)
-        self._mark_side(select or self.where)
+        if self.win.current_page in ("find",) or self.win.current_page in getattr(self.win, "ctxs", {}):
+            self.side.setCurrentItem(self.find_item)
+        elif self.win.current_page == "lib":
+            self._mark_side(select or self.where)
+        else:
+            self.side.clearSelection()
 
     def _mark_side(self, where):
         kind, arg = where
-        if kind in ("album", "search"):
+        if kind in ("album", "search", "paths"):
+            self.side.clearSelection()
             return
         for i in range(self.side.count()):
             it = self.side.item(i)
@@ -1868,8 +2169,8 @@ class ListeningView(QWidget):
                 return
 
     # ------------------------------------------------------------ data
-    def set_tracks(self, tracks):
-        self.coll = CL.Collection(tracks)
+    def set_tracks(self, tracks, hidden=()):
+        self.coll = CL.Collection(tracks, hidden)
         self.dirty = True
         if self.isVisible():
             self.refresh()
@@ -1886,6 +2187,8 @@ class ListeningView(QWidget):
         self.p_recent.set_albums(c.recently_added(), recent=True)
         self.p_artists.set_entries(c.artist_list())
         self.p_songs.set_songs(c.songs())
+        if self.p_history.isVisible():
+            self.p_history.refresh()
         kind, arg = self.where
         if kind == "album":
             a = next((a for a in c.albums if a.key == arg), None)
@@ -1906,6 +2209,11 @@ class ListeningView(QWidget):
         for g in (self.p_albums.grid, self.p_recent.grid, self.p_search.albums):
             if g.isVisible():
                 g.viewport().update()
+        self.p_history.covers_ready()
+        fh = getattr(self.win, "find_home", None)
+        if fh is not None and fh.isVisible():
+            fh._sig = None
+            fh.refresh()
         self.p_artists.refresh_icons()             # cheap: only the avatars still waiting
         if self.p_album.isVisible() and self.p_album.album and not self.p_album.cover.images[0]:
             self.p_album.cover.set_images([self.covers.image(self.p_album.album.cover)])
@@ -1922,9 +2230,16 @@ class ListeningView(QWidget):
             del self.history[:-50]
         self.where = (kind, arg)
         pages = {"recent": self.p_recent, "albums": self.p_albums, "artists": self.p_artists, "songs": self.p_songs,
-                 "album": self.p_album, "pl": self.p_playlist, "search": self.p_search}
+                 "album": self.p_album, "pl": self.p_playlist, "search": self.p_search, "downloaded": self.p_history,
+                 "folder": self.p_songs, "paths": self.p_songs}
         if kind == "artists" and arg:
             self.p_artists.select(arg)
+        if kind == "downloaded":
+            self.p_history.refresh()
+        if kind == "songs":
+            self.p_songs.show_all()
+        elif kind == "folder" and arg:
+            self.p_songs.show_folder(arg)
         self.pages.setCurrentWidget(pages.get(kind, self.p_albums))
         self.mode.setCurrentIndex(0)
         self._mark_side(self.where)
@@ -1961,12 +2276,50 @@ class ListeningView(QWidget):
             self.search.blockSignals(True)
             self.search.clear()
             self.search.blockSignals(False)
+        w = self.win
+        if kind == "find":
+            w.show_page("find")
+            return
+        if kind == "addfolder":
+            w.add_music_folder()
+            return
+        w.show_page("lib")
         if kind == "new":
             self.new_playlist([])
         elif kind == "pl":
             self.open_playlist(arg)
+        elif kind == "dl":
+            self.go("downloaded")
+            self.p_history.select(arg)
         else:
-            self.go(kind)
+            self.go(kind, arg)
+
+    def focus_filter(self):
+        pg = self.pages.currentWidget()
+        f = getattr(pg, "filter", None)
+        if f is not None and f.isVisible():
+            f.setFocus()
+            f.selectAll()
+        else:
+            self.win.cmd.setFocus()
+            self.win.cmd.selectAll()
+
+    def history_changed(self, e=None):
+        if not self.win.library_mode():
+            self.build_side()
+        if self.p_history.isVisible():
+            self.p_history.refresh()
+        for x in ("find_home", "dl_panel"):
+            w = getattr(self.win, x, None)
+            if w is not None:
+                w.refresh()
+
+    def show_paths(self, paths, name):
+        """Some songs (one download's) as a list you can play."""
+        by = self.coll.by_path
+        rows = [by[p] for p in dict.fromkeys(paths) if p in by]
+        self.p_songs.show_rows(rows, name)
+        self.go("paths", name)
 
     def _search(self):
         q = self.search.text().strip()
@@ -2134,9 +2487,14 @@ class ListeningView(QWidget):
             art = self.coll.artist_of.get(t["path"])
             if art and not (album and album.various):
                 m.addAction("Go to Artist", lambda: self.open_artist(art))
-        m.addAction("Edit tags (Tags & sorting)", lambda: self.lib.edit_tracks(paths))
+        m.addAction("Get Info", lambda: self.show_info(True, tracks))
         if len(tracks) == 1:
             m.addAction("Show in folder", lambda: self.lib.reveal(paths[0]))
+        fix = m.addMenu("Fix")
+        fix.addAction("Find cover art online...", lambda: (self.show_info(True, tracks), self.lib.find_cover()))
+        fix.addAction("Fill in missing albums (look up online)", lambda: self.lib.fill_albums_for(tracks))
+        fix.addAction("Check real quality (fake FLAC / 320?)", lambda: (self.lib.get_info(tracks), self.lib.check_quality()))
+        fix.addAction("Rename files from tags...", lambda: (self.lib.get_info(tracks), self.lib.rename()))
         for text, fn in extra:
             m.addSeparator()
             m.addAction(text, fn)
@@ -2187,7 +2545,36 @@ class ListeningView(QWidget):
         if self.lib.vol.value() != v:
             self.lib.vol.setValue(v)
 
+    def show_info(self, on, tracks=None):
+        """Get Info: the tag editor for the songs selected in any list (several = edit them together)."""
+        if on:
+            if tracks is None:
+                tracks = self.selected_tracks()
+            self.upnext.hide()
+            self.info.show()
+            self.lib.get_info(tracks or [])
+            n = len(tracks or [])
+            self.info_cap.setText(f"GET INFO \u00b7 {n} SELECTED" if n else "GET INFO")
+        else:
+            self.info.hide()
+            self.lib.info_tracks = None
+
+    def selected_tracks(self):
+        pg = self.pages.currentWidget()
+        t = getattr(pg, "table", None)
+        if t is None or not hasattr(t, "selected_rows"):
+            return []
+        return [t.m.rows[r] for r in t.selected_rows() if r < len(t.m.rows) and not t.m.rows[r].get("missing")]
+
+    def selection_changed(self):
+        if self.info.isVisible():
+            tr = self.selected_tracks()
+            if tr:
+                self.show_info(True, tr)
+
     def show_up_next(self, on):
+        if on:
+            self.info.hide()
         self.upnext.setVisible(on)
         if on:
             self.upnext.refresh()
@@ -2233,7 +2620,9 @@ class ListeningView(QWidget):
             bar.b_rep.setToolTip({"off": "Repeat: off", "all": "Repeat: all", "one": "Repeat: this song"}[q.repeat])
 
     def _wave_for(self, p):
-        """The waveform of the song that plays, worked out once per song (the samples are already decoded)."""
+        """The waveform of the song that plays (only where a bar shows one)."""
+        if not any(hasattr(bar.seek, "set_peaks") for bar in (self.player, self.now)):
+            return
         path = getattr(p, "path", None) if p is not None and getattr(p, "samples", None) else None
         if path == getattr(self, "_wave_path", None):
             return

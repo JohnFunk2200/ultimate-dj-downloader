@@ -71,7 +71,7 @@ class LibraryTools:
         a.setToolTip("Only after 'Copy in music': moves the original files to the Trash")
         m.addSeparator()
         m.addAction("Other folders shown in the Library...", self.edit_folders)
-        b = self.b_mf
+        b = getattr(self, "b_mf_anchor", None) or self.b_mf
         m.exec(b.mapToGlobal(b.rect().bottomLeft()))
 
     # ------------------------------------------------------------ DJ copies (made once, when you export)
@@ -370,6 +370,35 @@ class LibraryTools:
                                     ("\n\nWhen you're happy with it, Music folder > Clean up the old folders moves the "
                                      "originals to the Trash." if n else ""))
         self.busy_work("Music folder", "Copying your music in...", len(todo) + len(have), work, done)
+
+    def bring_in_folder(self, folder):
+        """Downloaded > Add to Library: copy a downloaded folder's songs into the music folder."""
+        mf = self.win.mf
+        files = [f for f in Path(folder).rglob("*") if f.suffix.lower() in L.AUDIO_EXTS and not f.name.startswith(".")]
+        if not files:
+            QMessageBox.information(self, "Add to Library", "There are no songs in that folder (any more).")
+            return
+        if not self.win.music_folder_ready(None):
+            QMessageBox.warning(self, "Add to Library", f"Your music folder isn't there ({mf.root}).")
+            return
+        mf.learn(self.all)
+        tracks = [t for t in (L.read_track(f) for f in files) if t]
+        todo, have, size = mf.bring_in_plan(tracks)
+        text = (f"{len(todo)} song(s), {gb(size)}, get copied into your music folder, sorted by artist and album."
+                + (f" {len(have)} are already there as good or better." if have else "")
+                + "\n\nThe downloaded folder stays where it is.")
+        if QMessageBox.question(self, "Add to Library", text, QMessageBox.Ok | QMessageBox.Cancel) != QMessageBox.Ok:
+            return
+
+        def work(rep, stop):
+            return mf.bring_in(todo, have, lambda i, n: rep(i, f"Copying {i} of {n}..."), stop)
+
+        def done(moved, err, stopped):
+            if err:
+                QMessageBox.warning(self, "Add to Library", f"Copying stopped: {err}")
+            self.rescan(force=True)
+            self.listen.toast(f"{len(moved or [])} song(s) added to your Library")
+        self.busy_work("Add to Library", "Copying the songs in...", len(todo) + len(have), work, done)
 
     def cleanup_dialog(self):
         mf = self.win.mf

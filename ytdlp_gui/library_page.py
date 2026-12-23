@@ -258,7 +258,7 @@ class LibraryPage(LibraryTools, QWidget):
         self.queue = PlayQueue()
 
         v = QVBoxLayout(self)
-        v.setContentsMargins(24, 14, 24, 16)
+        v.setContentsMargins(24, 12, 24, 16)
         v.setSpacing(10)
         self.count = label("", "small")
         self.seg = Segmented(["Tags & sorting", "Listening"])
@@ -266,7 +266,10 @@ class LibraryPage(LibraryTools, QWidget):
         self.b_mf.setToolTip("Your music folder: open or move it, copy in your other music, upgrade low-quality "
                              "songs, find duplicates")
         self.b_mf.clicked.connect(self.music_folder_menu)
-        v.addLayout(hbox(label("Library", "title"), 12, self.count, "stretch", self.b_mf, 8, self.seg))
+        self.header = QWidget()                       # (the old Tags & sorting / Listening switch - not shown)
+        self.header.setLayout(hbox(label("Library", "title"), 12, self.count, "stretch", self.b_mf, 8, self.seg))
+        self.header.hide()
+        v.addWidget(self.header)
         self.views = QStackedWidget()
         v.addWidget(self.views, 1)
         tags = QWidget()
@@ -356,8 +359,9 @@ class LibraryPage(LibraryTools, QWidget):
         sv.setSpacing(6)
         sv.addWidget(scroll, 1)
         sv.addLayout(hbox(self.edit_status, "stretch", self.b_revert, self.b_save))
-        side.setMinimumWidth(330)
+        side.setMinimumWidth(300)
         side.setMaximumWidth(380)
+        self.editor = side                          # shown as Get Info next to the Library's lists
         ec = side
         split.addWidget(ec)
         split.setStretchFactor(0, 1)
@@ -433,6 +437,7 @@ class LibraryPage(LibraryTools, QWidget):
         self.seg.changed.connect(self.set_view)
         self.apply_filter()
         self.load_selection()
+        self.set_view(1)
 
     def set_view(self, i):
         self.seg.set_index(i, emit=False)
@@ -446,8 +451,9 @@ class LibraryPage(LibraryTools, QWidget):
             self.listen.show_now_playing()
 
     def library_changed(self):
-        """New tags / files: the Listening page regroups its albums and artists."""
-        self.listen.set_tracks(self.all)
+        """New tags / files: the Listening page regroups its albums and artists - each song once."""
+        shown, hidden = L.one_per_song(self.all, str(self.win.mf.archive))
+        self.listen.set_tracks(shown, hidden)
 
     # ------------------------------------------------------------ player
     @property
@@ -595,11 +601,12 @@ class LibraryPage(LibraryTools, QWidget):
 
     # ------------------------------------------------------------ folders / scanning
     def folders(self):
-        """The music folder's archive first, then any other folders you added (DJ copies are never shown)."""
+        """The music folder's archive first, then any other folders you added (DJ copies are never shown).
+        Just download: only your own folders."""
         mf = self.win.mf
         arch = str(mf.archive)
         fs = [f for f in self.win.prefs.get("LibraryFolders") or [] if f and Path(f) != mf.archive]
-        return [arch] + fs
+        return ([arch] if self.win.library_mode() else []) + fs
 
     def edit_folders(self):
         d = QDialog(self)
@@ -695,8 +702,15 @@ class LibraryPage(LibraryTools, QWidget):
 
     # ------------------------------------------------------------ editing
     def selected(self):
+        if getattr(self, "info_tracks", None) is not None:      # Get Info: the songs selected in the Library
+            return list(self.info_tracks)
         rows = sorted({i.row() for i in self.table.selectionModel().selectedRows()})
         return [self.model.rows[r] for r in rows if r < len(self.model.rows)]
+
+    def get_info(self, tracks):
+        """Get Info (Listening page): edit these songs' tags and cover."""
+        self.info_tracks = [self.lib.tracks.get(t["path"], t) for t in tracks if not t.get("missing")]
+        self.load_selection()
 
     def load_selection(self):
         self.sel = self.selected()
@@ -822,6 +836,8 @@ class LibraryPage(LibraryTools, QWidget):
                 set_status(self.edit_status, f"Saved into {len(targets)} file(s)", "success")
             self.edited.clear()
             self.cover_bytes = None
+            if getattr(self, "info_tracks", None) is not None:
+                self.info_tracks = [self.lib.tracks.get(p, {"path": p}) for p in targets]
             self.library_changed()
         in_thread(work, done, lambda i: set_status(self.edit_status, f"Writing {i} of {len(targets)}...", "muted"))
 

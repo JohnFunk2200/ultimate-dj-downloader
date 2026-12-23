@@ -77,9 +77,9 @@ class Album:
 class Collection:
     """Everything the Listening page browses, built from the Library's track dicts."""
 
-    def __init__(self, tracks=()):
+    def __init__(self, tracks=(), hidden=()):
         self.tracks = list(tracks)
-        self.by_path = {t["path"]: t for t in self.tracks}
+        self.by_path = {t["path"]: t for t in list(hidden) + self.tracks}   # hidden doubles still play in playlists
         self.artist_of = main_artists(self.tracks)
         self.albums = []
         self.artists = {}                 # lower name -> {"name", "albums": [(Album, [tracks of this artist])]}

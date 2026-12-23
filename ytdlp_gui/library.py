@@ -58,7 +58,7 @@ def read_track(path):
     if f is None:
         return None
     d = {k: "" for k in FIELDS}
-    d["albumartist"] = ""
+    d["albumartist"] = d["bpm"] = d["key"] = ""
     has_cover = False
     try:
         tags = f.tags
@@ -72,6 +72,13 @@ def read_track(path):
                     d[k] = _first(tags[atom])
             if tags and "trkn" in tags and tags["trkn"]:
                 d["track"] = str(tags["trkn"][0][0] or "")
+            if tags and tags.get("tmpo"):
+                d["bpm"] = str(tags["tmpo"][0] or "")
+            for atom in ("----:com.apple.iTunes:initialkey", "----:com.apple.iTunes:KEY"):
+                if tags and atom in tags:
+                    v = tags[atom][0]
+                    d["key"] = (bytes(v).decode("utf-8", "replace") if not isinstance(v, str) else v).strip()
+                    break
             has_cover = bool(tags and tags.get("covr"))
         elif _id3(f) is not None:
             t = _id3(f)
@@ -81,6 +88,10 @@ def read_track(path):
                     d[k] = _first(t[fid])
             if "TPE2" in t:
                 d["albumartist"] = _first(t["TPE2"])
+            if "TBPM" in t:
+                d["bpm"] = _first(t["TBPM"])
+            if "TKEY" in t:
+                d["key"] = _first(t["TKEY"])
             comms = t.getall("COMM")
             if comms:
                 d["comment"] = _first(comms[0])
@@ -93,6 +104,12 @@ def read_track(path):
             for key in ("albumartist", "album artist", "album_artist"):
                 if key in tags:
                     d["albumartist"] = _first(tags[key])
+                    break
+            if "bpm" in tags:
+                d["bpm"] = _first(tags["bpm"])
+            for key in ("initialkey", "key"):
+                if key in tags:
+                    d["key"] = _first(tags[key])
                     break
             has_cover = bool(getattr(f, "pictures", None)) or "metadata_block_picture" in tags
     except Exception:
@@ -293,7 +310,7 @@ class Library:
                 st = os.stat(path)
             except OSError:
                 continue
-            if old and old.get("mtime") == st.st_mtime and old.get("size") == st.st_size:
+            if old and old.get("mtime") == st.st_mtime and old.get("size") == st.st_size and "bpm" in old:
                 fresh[path] = old
             else:
                 t = read_track(path)
@@ -322,21 +339,83 @@ class Library:
 
 # ---------------------------------------------------------------- helpers: duplicates, quality, renaming
 _FEAT_PART = re.compile(r"\((feat|ft|with|featuring)\b[^)]*\)|\[(feat|ft|featuring)\b[^\]]*\]|\s\b(feat|ft|featuring)\b\.?\s.*$")
-_REMASTER = re.compile(r"\s[-–]\s*(\d{4}\s*)?(digital\s*)?remaster(ed)?.*$|\((\d{4} )?(digital )?remaster(ed)?[^)]*\)")
+_REMASTER = re.compile(r"\s[-–]\s*(\d{4}\s*)?(digital\s*)?remaster(ed)?.*$|\((\d{4} )?(digital )?remaster(ed)?[^)]*\)"
+                       r"|\[(\d{4} )?(digital )?remaster(ed)?[^\]]*\]")
+# the same recording under another label: '(Official Video)', '- Single Version', '(Explicit)'... - but never
+# 'Radio Edit', 'Extended Mix' or a remix: those are other versions to a DJ
+_VERSION = re.compile(
+    r"[(\[]\s*(official\s*)?(hd\s*|4k\s*)?(music\s*|lyric\s*)?(video|audio|visuali[sz]er|lyrics?)(\s*video)?\s*(hd|hq)?\s*[)\]]"
+    r"|[(\[]\s*(hd|hq|4k|explicit|clean|explicit version|clean version|bonus track|mono|stereo)\s*[)\]]"
+    r"|[(\[]\s*(single|album|lp|original)( version)?\s*[)\]]"
+    r"|\s[-–]\s*(single|album|lp|mono|stereo|explicit|clean)( version)?\s*$")
+
+
+def _plain(text):
+    """Lower case, no accents, 'P.Y.T.' = 'PYT', '&' = 'and'."""
+    import unicodedata
+    text = unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode().lower()
+    text = re.sub(r"(?<=\b\w)\.(?=\w\b|\s|$)", "", text)            # P.Y.T. -> PYT
+    text = re.sub(r"\s*&\s*|\s\+\s", " and ", text)
+    return re.sub(r"['\u2019`]", "", text)                         # startin' = startin
+
+
+def clean_title(title):
+    t = _plain(title)
+    for _ in range(3):                                               # '(Official Video) (Remastered 2009)'
+        t2 = _VERSION.sub("", _REMASTER.sub("", _FEAT_PART.sub("", t))).strip()
+        if t2 == t:
+            break
+        t = t2
+    return t
 
 
 def norm_key(t):
-    """'Artist - Title' in a form that matches the same song from another source: lower case, no 'feat. ...'
-    (in the artist or the title), no 'remastered'. Artist and title are cleaned separately, so 'A feat. B'
-    doesn't swallow the title."""
+    """'Artist - Title' in a form that matches the same song from another source: lower case, no accents, no
+    'feat. ...' (in the artist or the title), no 'remastered', '(Official Video)' or '- Single Version'. Artist
+    and title are cleaned separately, so 'A feat. B' doesn't swallow the title."""
     if t.get("title"):
-        artist = _FEAT_PART.sub("", str(t.get("artist") or "").lower())
-        title = _REMASTER.sub("", _FEAT_PART.sub("", str(t["title"]).lower()))
-        s = f"{artist} - {title}"
+        artist = _FEAT_PART.sub("", _plain(t.get("artist")))
+        s = f"{artist} - {clean_title(t['title'])}"
     else:
-        s = Path(t["path"]).stem.lower()
-        s = _REMASTER.sub("", _FEAT_PART.sub("", s))
+        s = clean_title(Path(t["path"]).stem)
     return re.sub(r"[^a-z0-9]+", " ", s).strip()
+
+
+def first_artist(artist):
+    """'Michael Jackson, Paul McCartney' / 'A & B' / 'A x B' -> 'Michael Jackson' (for matching)."""
+    a = re.split(r"\s*(?:,|;|/|\s&\s|\sx\s|\sand\s|\svs\.?\s|\sfeat\.?\s|\sft\.?\s)\s*", str(artist or ""),
+                 maxsplit=1, flags=re.I)[0]
+    return a.strip()
+
+
+def one_per_song(tracks, prefer=""):
+    """The Library shows each song once: the same song on the same album in two folders -> the best copy (the
+    music folder's first). A song in the music folder also hides copies of it elsewhere (you copied it in).
+    Returns (shown, hidden)."""
+    from .archive import rank
+    prefer = str(prefer or "")
+
+    def mine(t):
+        return bool(prefer) and t["path"].startswith(prefer)
+    groups = {}
+    for t in tracks:
+        k = norm_key(t)
+        groups.setdefault((k, (t.get("album") or "").strip().lower()) if k else ("", t["path"]), []).append(t)
+    shown, hidden = [], []
+    for ts in groups.values():
+        if len(ts) > 1:
+            ts.sort(key=lambda t: (mine(t), rank(t)), reverse=True)
+        shown.append(ts[0])
+        hidden.extend(ts[1:])
+    if prefer:
+        have = {norm_key(t) for t in shown if mine(t) and t.get("title")}
+        keep = []
+        for t in shown:
+            (hidden if not mine(t) and t.get("title") and norm_key(t) in have else keep).append(t)
+        shown = keep
+    order = {t["path"]: i for i, t in enumerate(tracks)}
+    shown.sort(key=lambda t: order.get(t["path"], 0))
+    return shown, hidden
 
 
 def duplicate_keys(tracks):

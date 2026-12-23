@@ -1,5 +1,5 @@
-"""The welcome screen on the first start (and once after updating to 3.3): pick the look, where your music folder
-goes (an external drive is fine), and a pointer to the Guide."""
+"""The welcome screen on the first start: pick the look, what happens to your music (keep a library in one music
+folder, or just download to a folder / zip), and a pointer to the Guide."""
 
 from pathlib import Path
 
@@ -77,7 +77,7 @@ class Welcome(QDialog):
         self.root = Path(str(win.mf.root))
         self.copy_in = False
         self.setWindowTitle("Welcome")
-        self.resize(640, 470)
+        self.resize(700, 520)
         v = QVBoxLayout(self)
         v.setContentsMargins(26, 22, 26, 18)
         v.setSpacing(12)
@@ -109,32 +109,73 @@ class Welcome(QDialog):
         l1.addStretch(1)
         self.pages.addWidget(p1)
 
-        # 2 - the music folder
+        # 2 - keep a library, or just download
         p2 = QWidget()
         l2 = QVBoxLayout(p2)
         l2.setContentsMargins(0, 0, 0, 0)
         l2.setSpacing(10)
-        l2.addWidget(label("Your music folder", "title"))
-        l2.addWidget(label("Every song you download goes here, sorted by artist and album - one copy per song, the best "
-                           "quality you have. Back up this one folder and you have everything.", "subtitle", wrap=True))
+        l2.addWidget(label("What should happen to your music?", "title"))
+        l2.addWidget(label("Either way you paste links or search, see what will be found first, and get the best "
+                           "file there is. You can change this later in Settings, or for one download.", "subtitle",
+                           wrap=True))
+        self.mode = "library"
+        self.b_lib = button("Keep a library\nSongs are sorted into one music folder (Artist / Album), one best copy "
+                            "each.\nDownloaded playlists stay playlists, with Update. DJ copies for rekordbox / USB.",
+                            "chip", h=None)
+        self.b_dl = button("Just download\nFiles go to a folder you pick - or a zip per playlist - named and "
+                           "tagged.\nNothing is moved or renamed later; keep your own way of sorting.", "chip", h=None)
+        for b, k in ((self.b_lib, "library"), (self.b_dl, "download")):
+            b.setCheckable(True)
+            b.setMinimumHeight(92)
+            b.setStyleSheet("text-align: left; padding: 10px 14px;")
+            b.clicked.connect(lambda _=False, k=k: self.pick_mode(k))
+        l2.addLayout(hbox(self.b_lib, self.b_dl, spacing=12))
+        self.mode_stack = QStackedWidget()
+        # library: the music folder
+        a = QWidget()
+        la = QVBoxLayout(a)
+        la.setContentsMargins(0, 4, 0, 0)
+        la.setSpacing(8)
         self.l_root = ElidedLabel(str(self.root), "semi")
         b_change = button("Change...", w=104, h=32)
         b_change.clicked.connect(self.change_root)
-        l2.addLayout(hbox(self.l_root, b_change))
-        l2.addWidget(label("An external drive is fine - when it isn't plugged in, the app tells you instead of "
-                           "downloading somewhere else.", "small", wrap=True))
-        l2.addWidget(label("Inside it:\n"
-                           "  Archive  -  your songs: Artist / Album / 01 Title\n"
-                           "  DJ copies  -  MP3 320 copies for rekordbox / rbxport, made when you export (they never "
-                           "change, so your cue points stay)\n"
-                           "  App data  -  your playlists and settings, so they're in the backup too",
+        la.addLayout(hbox(label("Music folder:", "small"), self.l_root, b_change))
+        la.addWidget(label("An external drive is fine - when it isn't plugged in, the app tells you instead of "
+                           "downloading somewhere else. Inside: Archive (your songs), DJ copies (MP3 320 for "
+                           "rekordbox / rbxport, made once so cue points stay) and App data (your playlists).",
                            "small", wrap=True))
         self.cb_copy = QCheckBox(f"Copy in the {others} songs the Library shows from your other folders (the originals "
                                  "stay where they are)")
         self.cb_copy.setVisible(others > 0)
-        l2.addWidget(self.cb_copy)
-        l2.addStretch(1)
+        la.addWidget(self.cb_copy)
+        la.addStretch(1)
+        self.mode_stack.addWidget(a)
+        # just download: where, folder or zip, and your own music (only read)
+        b = QWidget()
+        lb = QVBoxLayout(b)
+        lb.setContentsMargins(0, 4, 0, 0)
+        lb.setSpacing(8)
+        from .paths import downloads_dir
+        self.save_to = Path(win.prefs.get("SaveTo") or downloads_dir())
+        self.l_save = ElidedLabel(str(self.save_to), "semi")
+        b_save = button("Change...", w=104, h=32)
+        b_save.clicked.connect(self.change_save)
+        lb.addLayout(hbox(label("Save to:", "small"), self.l_save, b_save))
+        self.cb_zip = QCheckBox("Make a zip of each playlist / album (instead of a folder)")
+        lb.addWidget(self.cb_zip)
+        self.folders = list(win.prefs.get("LibraryFolders") or [])
+        self.l_folders = label("", "small", wrap=True)
+        b_add = button("Add a folder...", w=130, h=32)
+        b_add.clicked.connect(self.add_folder)
+        lb.addLayout(hbox(self.l_folders, 1, b_add))
+        lb.addWidget(label("Your music folders are only read, never changed: downloads skip the songs that are in "
+                           "them, and the player plays them.", "small", wrap=True))
+        lb.addStretch(1)
+        self.mode_stack.addWidget(b)
+        l2.addWidget(self.mode_stack, 1)
         self.pages.addWidget(p2)
+        self.show_folders()
+        self.pick_mode("download" if win.prefs.get("Mode") == "download" else "library")
 
         # 3 - the Guide
         p3 = QWidget()
@@ -148,7 +189,8 @@ class Welcome(QDialog):
             "  \u2022  YouTube gives 128 kbps - fine for listening; for big speakers prefer Soulseek.\n"
             "  \u2022  On a VPN, YouTube may say 'confirm you're not a bot': turn the VPN off, or pick a browser "
             "under YouTube login (any Google account works).\n"
-            "  \u2022  Downloaded playlists show up in the Library, with an Update button for new songs.\n\n"
+            "  \u2022  A pasted playlist is checked while you look at it: Ready, Needs a look, Not found, You have.\n"
+            "  \u2022  Everything you download is listed under Downloaded, with Get new songs for playlists.\n\n"
             "The Guide (in the sidebar) explains all of it, and the small ? buttons next to settings open it.",
             "subtitle", wrap=True))
         self.b_guide = button("Open the Guide", w=150, h=34)
@@ -172,6 +214,28 @@ class Welcome(QDialog):
             t.on = k == key
             t.update()
 
+    def pick_mode(self, k):
+        self.mode = k
+        self.b_lib.setChecked(k == "library")
+        self.b_dl.setChecked(k == "download")
+        self.mode_stack.setCurrentIndex(0 if k == "library" else 1)
+
+    def change_save(self):
+        d = QFileDialog.getExistingDirectory(self, "Where should downloads go?", str(self.save_to))
+        if d:
+            self.save_to = Path(d)
+            self.l_save.setText(str(self.save_to))
+
+    def add_folder(self):
+        d = QFileDialog.getExistingDirectory(self, "A folder with music you already have (only read)", str(Path.home()))
+        if d and str(Path(d)) not in self.folders:
+            self.folders.append(str(Path(d)))
+            self.show_folders()
+
+    def show_folders(self):
+        self.l_folders.setText("Your music: " + (", ".join(Path(f).name or f for f in self.folders) if self.folders
+                                                 else "none yet (optional)"))
+
     def change_root(self):
         d = QFileDialog.getExistingDirectory(self, "Where should your music folder be?", str(self.root.parent))
         if d:
@@ -191,5 +255,6 @@ class Welcome(QDialog):
         self.dots.setText("  ".join("\u25cf" if k == i else "\u25cb" for k in range(self.pages.count())))
 
     def finish(self):
-        self.copy_in = self.cb_copy.isChecked() and self.cb_copy.isVisible()
+        self.copy_in = self.cb_copy.isChecked() and self.cb_copy.isVisible() and self.mode == "library"
+        self.as_zip = self.cb_zip.isChecked()
         self.accept()

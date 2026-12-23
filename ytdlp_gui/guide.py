@@ -13,24 +13,56 @@ SECTIONS = [
     ("start", "Quick start", """
 <h1>Quick start</h1>
 <ol>
-<li><b>Copy a link</b> - YouTube, YouTube Music, SoundCloud, Spotify or TIDAL (a song, an album or a whole playlist) -
-and paste it in the bar at the top. The options below change to fit that link. <b>No link?</b> Type an artist,
-song or album name and press GO to search (see <a href="#search">Search</a>). <i>Recent</i> has what you had before.</li>
-<li><b>Press Check</b> (optional, handy for playlists). You see every song, where it will come from and in what
-quality, before anything is downloaded.</li>
-<li><b>Press Download.</b> Songs go into your <a href="#music">music folder</a>, sorted by artist and album, with title,
-artist, album and cover art. Videos go to the <i>Save to</i> folder.</li>
-<li><b>Library</b> plays your music (Listening), fixes tags (Tags &amp; sorting) and has your playlists - a playlist you
-download shows up there by itself (see <a href="#playlists">Playlists and DJ apps</a>).</li>
+<li><b>Paste a link</b> in the bar at the top - Spotify, TIDAL, SoundCloud, YouTube (a song, an album or a whole
+playlist) and 1000+ other sites. <b>No link?</b> Type an artist, song or album and press GO (see
+<a href="#search">Search</a>). <i>Recent</i> has what you had before; Cmd+V / Ctrl+V anywhere pastes a copied link.</li>
+<li><b>A playlist is checked while you look at it.</b> Every song gets a verdict: <i>Ready</i>, <i>Needs a look</i>,
+<i>Not found</i> or <i>You have it</i> (see <a href="#check">The check</a>). Fix what needs a look - or don't.</li>
+<li><b>One line says what will happen</b>: where the songs come from, what is skipped and where they go.
+<i>Change...</i> opens the options for this kind of link - Library, a folder or a zip, the format, logins.</li>
+<li><b>Press Download.</b> Everything you download is listed under <a href="#downloaded">Downloaded</a>, with what
+happened to each song.</li>
 </ol>
 <p class="note"><b>Spotify and TIDAL:</b> the app can't download from Spotify or TIDAL themselves. It reads the song
-list and finds every song somewhere else - on YouTube Music or on Soulseek, whichever you pick under
-<i>Find the songs on</i>. So the sound quality is that of where the song was found (see the next section).</p>
+list and finds every song somewhere else - on Soulseek, YouTube Music or YouTube, in the order you pick under
+<i>Change... &gt; Find the songs on</i>. So the sound quality is that of where the song was found.</p>
+<p><b>Keep a library, or just download?</b> Settings has the choice. <i>Keep a library</i> sorts every song into one
+<a href="#music">music folder</a> (one best copy each) and keeps downloaded playlists as playlists. <i>Just
+download</i> puts files in a folder you pick - or a zip per playlist - and never moves them again.</p>
+"""),
+    ("check", "The check: Ready, Needs a look", """
+<h1>The check: Ready, Needs a look, Not found, You have it</h1>
+<p>A DJ wants the right version of every song before the set, not after. So a pasted playlist is looked up song by
+song before anything is downloaded:</p>
+<table width="100%" cellspacing="0" cellpadding="7">
+<tr><td><b>Ready</b></td><td>Found, the right length, no odd words in its name.</td></tr>
+<tr><td><b>Needs a look</b></td><td>Found, but something is off: much longer or shorter than the original (an extended
+mix instead of the radio edit), 'live', 'remix', 'sped up'... in the name, or only on plain YouTube. These are
+<b>left out</b> until you say so: select it, press <i>Listen</i>, then tick it - or pick another one with <i>Other
+matches</i> or <i>Paste link</i>.</td></tr>
+<tr><td><b>Not found</b></td><td>Not on any of the places it looked. Try <i>Other matches</i> or <i>Paste link</i>.</td></tr>
+<tr><td><b>You have it</b></td><td>Already in your music (matched by artist, title and length - 'feat.', '(Official
+Video)', '2008 Remaster' and the like don't count) - skipped.</td></tr>
+</table>
+<p>The tabs above the list show one kind at a time. <i>Download N ready</i> gets the ready ones. After the download
+every file is checked again - its real quality and length - and anything odd is marked in Downloaded.</p>
+"""),
+    ("downloaded", "Downloaded", """
+<h1>Downloaded</h1>
+<p>Every download - a link, an album, a search - is one row, newest first: where it went (your Library, a folder or a
+zip) and what happened (new, upgraded, you had it, not found). Click a row for <b>What happened</b> to each song.</p>
+<ul>
+<li><b>Get new songs</b> reads the link again and downloads only what you don't have - the same way as last time.</li>
+<li><b>Show in Finder / Explorer</b> for folders and zips; <b>Add to Library</b> copies a downloaded folder into
+your music folder.</li>
+</ul>
+<p>In <i>Just download</i> mode your latest downloads are in the sidebar too, and <i>Your music</i> lists the folders
+with music you already have - only read, never changed: downloads skip what's in them, and the player plays them.</p>
 """),
     ("music", "Your music folder", """
 <h1>Your music folder</h1>
-<p>Every song you download goes into one folder (the <i>Music to</i> line on the Download page; at first
-<i>Music / Ultimate DJ</i> in your home folder). An external drive is fine - when it isn't plugged in, the app says so
+<p>In <i>Keep a library</i> mode every song you download goes into one folder (Settings &gt; Your music folder; at
+first <i>Music / Ultimate DJ</i> in your home folder). An external drive is fine - when it isn't plugged in, the app says so
 instead of saving somewhere else. <i>Change...</i> moves it.</p>
 <table width="100%" cellspacing="0" cellpadding="7">
 <tr><td><b>Archive</b></td><td>Your songs, sorted: <i>Artist / Album / 01 Title</i>. <b>One copy per song</b> - the best
@@ -42,7 +74,7 @@ your DJ app stay. (MP3 also plays on every CDJ, the old ones too.)</td></tr>
 <tr><td><b>App data</b></td><td>A copy of your playlists and settings, so a backup of this one folder has
 everything.</td></tr>
 </table>
-<h2>The Music folder menu (Library, top right)</h2>
+<h2>The Music folder menu (Settings)</h2>
 <ul>
 <li><b>Copy in music from other folders</b> - your songs from elsewhere are copied into the Archive (the best copy of
 each). The originals stay where they are and rekordbox keeps using them: they count as those songs' DJ copies. It
@@ -57,10 +89,14 @@ A better file replaces the one in the Archive; the DJ copy stays, so your cue po
     ("playlists", "Playlists and DJ apps", """
 <h1>Playlists and DJ apps</h1>
 <p>Download a <b>playlist</b> (Spotify, TIDAL, SoundCloud set, YouTube playlist) and a playlist with the same name and
-order appears in <i>Library &gt; Listening</i>. Songs you already had are in it too; songs that weren't found show in
-grey. <b>Update</b> (on the playlist) gets the songs added since last time and tries the missing ones again - songs
-you have are skipped.</p>
-<h2>Getting a playlist out (the ... button on a playlist)</h2>
+order appears under <i>Playlists</i> in the sidebar. Songs you already had are in it too. <b>Get new songs</b> gets
+the songs added since last time - songs you have are skipped.</p>
+<h2>Build playlists in here</h2>
+<p>A playlist can hold songs you don't have yet: type a name in <i>Add a song</i> on the playlist, or press
+<i>+ Playlist</i> on a search result. They show as <i>Not downloaded</i>. <b>Get the missing songs</b> checks and
+downloads them, and they take their place in the playlist (in <i>Just download</i> mode into a folder named after
+the playlist).</p>
+<h2>Send to USB (on a playlist)</h2>
 <table width="100%" cellspacing="0" cellpadding="7">
 <tr><td><b>Send to rbxport</b></td><td>rbxport is a free, separate app (rbxport.com) that analyses songs (BPM, beat grid,
 key) and writes USB sticks for Pioneer CDJs - no rekordbox needed. The app installs it for you the first time. On a
@@ -68,19 +104,27 @@ Mac it hands rbxport the playlist directly (and can write it to a USB stick); on
 DJ copies folder - drag that folder onto Playlists. Quit rekordbox first.</td></tr>
 <tr><td><b>Export to rekordbox (XML)</b></td><td>A file rekordbox reads (Preferences &gt; Advanced &gt; rekordbox xml),
 with the songs as their DJ copies.</td></tr>
-<tr><td><b>Export as folder</b></td><td>All songs copied into one folder, numbered in playlist order (MP3 320 if you
-like) - for a USB stick, a car or a friend.</td></tr>
+<tr><td><b>Copy to a folder or USB stick</b></td><td>All songs copied into one folder, numbered in playlist order (MP3
+320 if you like) - for a USB stick, a car or a friend.</td></tr>
 <tr><td><b>Export as M3U</b></td><td>A plain playlist file for other music apps.</td></tr>
 </table>
+<h2>Get Info</h2>
+<p>Right-click songs (or Ctrl+I / Cmd+I) &gt; <i>Get Info</i> to fix title, artist, album, genre, year and the cover.
+Several songs selected = edit them together. <i>Songs &gt; Show</i> lists the ones that need a fix (no cover, no
+album, low quality).</p>
 """),
     ("search", "Search by name", """
 <h1>Search by name</h1>
-<p>Type an artist, song or album in the bar at the top (instead of a link) and press GO. You get songs and albums
-from a music catalog (Deezer), with their real tags and covers. Pick songs and press <i>Download the selected
-songs</i>, or pick an album and press <i>Download the album</i>.</p>
-<p>The songs are then found like a Spotify list - on Soulseek or YouTube Music, as set under <i>Find the songs on</i>
-on the Spotify page. An album first tries to get <b>one whole album folder</b> from Soulseek (the same rip and
-quality for every song), checks it against the tracklist, and finds whatever is missing song by song.</p>
+<p>Type an artist, song or album in the bar at the top (instead of a link) and press GO. <b>Online</b> shows songs and
+albums from a music catalog (Deezer), with their covers and real tags; <b>Your library</b> shows what you already
+have. Songs you have are marked.</p>
+<ul>
+<li><b>Get</b> checks and downloads a song. <b>+ Playlist</b> adds it to a playlist without downloading it yet.</li>
+<li>Click an <b>album</b> to see its tracklist, checked like a pasted link - the songs you have are marked, and
+Download gets only the rest. <b>Download</b> on the album gets it straight away.</li>
+</ul>
+<p>From Soulseek an album first comes as <b>one whole album folder</b> (the same rip and quality for every song),
+checked against the tracklist; whatever is missing is found song by song.</p>
 """),
     ("quality", "What sound quality you get", """
 <h1>What sound quality you get</h1>
@@ -164,7 +208,8 @@ FLAC and 320 kbps files - and why what you find depends on who is online.</p>
 <li>Downloads it from that person. Songs it can't find get a second, harder search.</li>
 <li>Checks the file really is the quality it claims - "FLACs" made from MP3s get flagged.</li>
 <li>Adds title, artist, album and cover art, and saves it in your folder.</li>
-<li>Still missing? With <i>Soulseek, then YouTube Music</i> it gets the song from YouTube Music instead.</li>
+<li>Still missing? With <i>Soulseek \u2192 YouTube Music \u2192 YouTube</i> it gets the song from YouTube Music (then
+YouTube) instead.</li>
 </ol>
 <h2>The account</h2>
 <p>Soulseek needs an account, but nobody has to sign up: the app makes one by itself the first time (a made-up name
@@ -187,18 +232,18 @@ login per name at a time, so the two would keep logging each other out.</p>
 <h1>Settings to use</h1>
 <h2>Spotify / TIDAL playlists (best quality)</h2>
 <table width="100%" cellspacing="0" cellpadding="7">
-<tr><td>Find the songs on</td><td><b>Soulseek, then YouTube Music</b></td></tr>
+<tr><td>Find the songs on</td><td><b>Soulseek \u2192 YouTube Music \u2192 YouTube</b> (in Change...)</td></tr>
 <tr><td>Soulseek: prefer</td><td><b>FLAC first, then MP3 320 (recommended)</b></td></tr>
-<tr><td>Audio format</td><td><b>MP3</b> with Audio quality <b>320 kbps</b> for small files that play anywhere, or
+<tr><td>Keep the files as</td><td><b>MP3</b> with Audio quality <b>320 kbps</b> for small files that play anywhere, or
 <b>AIFF</b> for one lossless format in rekordbox / Apple Music (Soulseek FLACs are converted, MP3s stay MP3)</td></tr>
 <tr><td>Skip songs I already have</td><td><b>On</b></td></tr>
 <tr><td>YouTube login</td><td><b>Your browser</b> if you have Premium, otherwise <b>None</b></td></tr>
 </table>
-<p>Press <b>Check</b> first on big playlists: you see what is found where, and can fix missing songs with
-<i>Search...</i> or <i>Paste link...</i> before downloading.</p>
+<p>A pasted playlist is checked by itself: look at <i>Needs a look</i> before you press Download, and fix
+missing songs with <i>Other matches...</i> or <i>Paste link...</i>.</p>
 <h2>A YouTube video or DJ mix</h2>
 <table width="100%" cellspacing="0" cellpadding="7">
-<tr><td>Download</td><td><b>Audio only</b></td></tr>
+<tr><td>Video / Audio</td><td><b>Audio</b> (next to Change...)</td></tr>
 <tr><td>Audio format</td><td><b>Original (no re-encode)</b> for the best sound, or <b>MP3</b> at <b>320 kbps</b> if it
 must play everywhere</td></tr>
 <tr><td>Only a part of it</td><td>Fill in <i>start</i> and <i>end</i> (e.g. 1:02:30 - 1:10:00)</td></tr>
@@ -207,7 +252,7 @@ must play everywhere</td></tr>
 <table width="100%" cellspacing="0" cellpadding="7">
 <tr><td>Browser login</td><td>The browser where you're logged in to SoundCloud - needed for the artist's own files on
 <i>Free download</i> tracks</td></tr>
-<tr><td>Find the songs on</td><td><b>SoundCloud - locked tracks from Soulseek, then YouTube Music</b>: tracks SoundCloud
+<tr><td>Find the songs on</td><td><b>SoundCloud \u2192 locked tracks: Soulseek \u2192 YouTube Music \u2192 YouTube</b>: tracks SoundCloud
 won't give you in full (Go+ / label releases, only a preview plays) come from Soulseek or YouTube Music.
 <b>Soulseek first</b> tries Soulseek for every track (FLAC / 320 kbps) and only takes SoundCloud's file when Soulseek
 doesn't have it - better sound, but edits and bootlegs are often only on SoundCloud.</td></tr>
@@ -215,7 +260,7 @@ doesn't have it - better sound, but edits and bootlegs are often only on SoundCl
 <h2>Always</h2>
 <ul>
 <li>VPN <b>off</b> while downloading from YouTube - or a YouTube login, any Google account (see <a href="#vpn">VPN</a>).</li>
-<li>Keep the tools up to date: <i>Tools &amp; updates</i> in the sidebar. YouTube changes things often, and an old
+<li>Keep the tools up to date: <i>Settings &gt; Tools &amp; updates</i>. YouTube changes things often, and an old
 yt-dlp is the most common reason downloads suddenly stop working.</li>
 </ul>
 """),

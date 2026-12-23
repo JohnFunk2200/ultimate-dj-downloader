@@ -27,12 +27,13 @@ if IS_MAC:
     BROWSERS["Safari"] = "safari"
 
 MATCH_SOURCES = {
-    "YouTube Music, then YouTube  (recommended)": ["ytm", "yt"],
+    "YouTube Music \u2192 YouTube  (fastest)": ["ytm", "yt"],
     "YouTube Music only": ["ytm"],
     "YouTube only": ["yt"],
-    "Soulseek, then YouTube Music  (FLAC / 320 first)": ["slsk", "ytm", "yt"],
+    "Soulseek \u2192 YouTube Music \u2192 YouTube  (best quality)": ["slsk", "ytm", "yt"],
     "Soulseek only": ["slsk"],
 }
+SOURCE_NAMES = {"slsk": "Soulseek", "ytm": "YouTube Music", "yt": "YouTube", "isrc": "YouTube Music"}
 
 CV_FORMATS = {
     "MP4  (H.264 + AAC)":          {"ext": "mp4",  "kind": "video", "v": "x264",  "a": "aac", "extra": ["-movflags", "+faststart"]},

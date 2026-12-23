@@ -489,13 +489,14 @@ def hbox(*items, spacing=8, margins=(0, 0, 0, 0)):
     h = QHBoxLayout()
     h.setContentsMargins(*margins)
     h.setSpacing(spacing)
+    grow = "stretch" not in items          # no stretch asked for: a one-line label takes the room that is left
     for it in items:
         if it == "stretch":
             h.addStretch(1)
         elif isinstance(it, int):
             h.addSpacing(it)
         elif isinstance(it, QWidget):
-            h.addWidget(it)
+            h.addWidget(it, 1 if grow and isinstance(it, ElidedLabel) else 0)
         else:
             h.addLayout(it)
     return h

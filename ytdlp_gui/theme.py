@@ -307,10 +307,13 @@ QPushButton[kind="ghost"], QFrame#side QPushButton[kind="ghost"], QFrame#card QP
     {{ background: transparent; border: 1px solid {c['Border']}; color: {c['Sub']}; padding: 4px 8px; }}
 QPushButton[kind="ghost"]:hover, QFrame#side QPushButton[kind="ghost"]:hover, QFrame#card QPushButton[kind="ghost"]:hover
     {{ color: {c['Accent']}; border-color: {c['Accent']}; background: transparent; }}
-QPushButton[kind="chip"] {{ background: {c['CardBg']}; border: 1px solid {c['Border']}; color: {c['Sub']};
-    padding: 2px 10px; border-radius: {chip_r}px; font-size: {fs - 1}px; }}
-QPushButton[kind="chip"]:hover {{ color: {c['Accent']}; border-color: {c['Accent']}; background: {c['CardBg']}; }}
-QPushButton[kind="chip"]:checked {{ background: {c['Accent']}; color: {c['OnAccent']}; border-color: {c['Accent']}; }}
+QPushButton[kind="chip"], QFrame#card QPushButton[kind="chip"] {{ background: {c['CardBg']};
+    border: 1px solid {c['Border']}; color: {c['Sub']}; padding: 2px 10px; border-radius: {chip_r}px;
+    font-size: {fs - 1}px; }}
+QPushButton[kind="chip"]:hover, QFrame#card QPushButton[kind="chip"]:hover {{ color: {c['Accent']};
+    border-color: {c['Accent']}; background: {c['CardBg']}; }}
+QPushButton[kind="chip"]:checked, QFrame#card QPushButton[kind="chip"]:checked {{ background: {c['Accent']};
+    color: {c['OnAccent']}; border-color: {c['Accent']}; }}
 QPushButton[kind="caption"], QFrame#card QPushButton[kind="caption"] {{ background: transparent; border: none;
     padding: 0; text-align: left; {tf} color: {cap_color}; font-size: {cap_px}px; font-weight: {weight}; }}
 QPushButton[kind="caption"]:hover, QFrame#card QPushButton[kind="caption"]:hover {{ background: transparent;

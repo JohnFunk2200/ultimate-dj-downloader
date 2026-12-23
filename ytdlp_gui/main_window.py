@@ -1,6 +1,7 @@
 """Main window: sidebar + the YouTube / SoundCloud / Spotify / Tidal / Convert pages, and all the logic."""
 
 import json
+import os
 import re
 import sys
 import shlex
@@ -29,7 +30,8 @@ from .services import (Obj, cover_url, cut_args, cut_range, dur_filter_args, fmt
                        save_spotify_cache, spotify_tracks, tidal_tracks, to_float, yt_block)
 from .backdrop import Backdrop, Visualizer
 from .theme import T, app_icon, hacker, light, theme_name
-from .widgets import (ElidedLabel, LogView, Logo, Marquee, NavItem, Scanlines, SpeakerButton, Table, button, card,
+from .pages import short_path
+from .widgets import (ElidedLabel, LogView, Logo, Marquee, Scanlines, SpeakerButton, Table, button, card,
                       check, combo,
                       field, hbox, label, line_color, line_edit, progress, set_kind, set_progress, set_status,
                       status_color)
@@ -48,11 +50,11 @@ SONG_STATES = {
 }
 LOCKED_STATES = {"found": ("Locked -> YouTube Music", "Success"), "found-yt": ("Locked -> YouTube (check it)", "Warn"),
                  "missing": ("Locked - not found", "Danger")}
-SC_SOURCES = {"SoundCloud - locked tracks from Soulseek, then YouTube Music": "slsk-locked",
-              "Soulseek first (FLAC / 320) - then SoundCloud": "slsk-first",
-              "SoundCloud - locked tracks from YouTube Music": "ytm-locked",
-              "SoundCloud only (leave locked tracks out)": "none"}
-SONG_COLS = [("#", 58), ("Song", 240), ("Length", 58), ("Result", 160), ("Source", 108), ("Match", 120)]
+SC_SOURCES = {"SoundCloud \u2192 locked tracks: Soulseek \u2192 YouTube Music \u2192 YouTube": "slsk-locked",
+              "Soulseek \u2192 SoundCloud \u2192 YouTube Music  (best quality)": "slsk-first",
+              "SoundCloud \u2192 locked tracks: YouTube Music \u2192 YouTube": "ytm-locked",
+              "SoundCloud only  (leave locked tracks out)": "none"}
+SONG_COLS = [("#", 58), ("Song", 230), ("Time", 50), ("", 108), ("Quality", 96), ("Found", 160)]
 PLAYLIST_RE = re.compile(r"/playlist\b|/channel/|/c/|/user/|youtube\.com/@[^/?]+(/(videos|streams|shorts|featured))?/?$")
 OUTDATED_RE = re.compile(r"latest version|yt-dlp -U|nsig extraction failed|Signature extraction failed|"
                          r"Unable to extract|Failed to extract any player response|HTTP Error 403", re.I)
@@ -68,6 +70,8 @@ def describe_link(link, short=False):
         return "Search" if short else "Search \u00b7 " + link[8:]
     if link.startswith("upgrade: "):
         return "Upgrade"
+    if link.startswith("playlist: "):
+        return "Playlist" if short else "Playlist \u00b7 " + link[10:]
     if not re.match(r"^https?://", link) and Path(link).is_file():
         return "Playlist file" if short else f"Playlist file \u00b7 {Path(link).name}"
     links = extract_links(link)
@@ -117,7 +121,9 @@ def join_args(args):
 #  Page widgets
 # =====================================================================
 class SitePage(QWidget):
-    """Shared skeleton of the four download pages. Option widgets are added by the builders below."""
+    """One pasted link on Find: what it is (header), one line saying what will happen (Change... for the
+    options), the songs as they are checked (Ready / Needs a look / Not found / You have) and the log.
+    Option widgets are added by the builders below; they live in the Change... window."""
 
     def __init__(self, win, key, title, subtitle, placeholder, with_songs=False):
         super().__init__()
@@ -126,15 +132,23 @@ class SitePage(QWidget):
         for n in ("check", "quality", "view_songs", "view_log", "btn_search", "btn_paste", "btn_skip", "list",
                   "mode_video", "mode_audio", "pl", "items", "vq", "cont", "codec", "afmt", "aq", "cookies", "folder",
                   "number", "skip", "thumb", "meta", "chap", "subs", "sponsor", "fallback", "source", "slsk_q", "sc_src", "album_job",
-                  "slsk_row", "cut_from", "cut_to"):
+                  "slsk_row", "cut_from", "cut_to", "btn_listen", "cut_row", "info", "sel_lb", "actions_row", "fill_pid",
+                  "why_lb"):
             setattr(self, n, None)
         self.mode, self.songs, self.songs_url, self.songs_name, self.unread = "video", None, "", "", 0
         self.check_items = []      # (widget, wide) in the ticks grid
         self.auto_download = False  # Update: Check, then Download by itself
-
+        self.dest = ""             # "library" / "folder" / "zip" ("" = what the app's mode says)
+        self.checked_at = 0.0
+        self.view = "all"
+        self.cover_for = None
+        self.have_in = check("Put songs I already have in it too", True)
+        self.have_in.setToolTip("Songs you already have are copied in from your music (not downloaded again), so "
+                                "the folder or zip holds the whole playlist.")
+        self.with_songs = with_songs
         self.title_text, self.subtitle_text = title, subtitle
         v = QVBoxLayout(self)
-        v.setContentsMargins(0, 10, 0, 0)
+        v.setContentsMargins(0, 6, 0, 0)
         v.setSpacing(0)
 
         # The link itself is typed / pasted / dropped in the bar at the top of the window; it is kept here
@@ -147,15 +161,160 @@ class SitePage(QWidget):
         self.paste.setParent(self)
         self.paste.hide()
         self.open_file = None
+
+        # ---- header: cover, what it is, its name, how many songs
+        from .pages import Cover
+        self.cover = Cover(104)
+        self.cap = label("", "caption")
+        self.head = label("", None)
+        self.head.setStyleSheet("font-size: 26px; font-weight: 600;")
+        self.head.setWordWrap(True)
+        self.meta_lb = label("", "small")
+        self.b_again = button("Check again", "link", h=None)
+        from .theme import qc as _qc
+        self.b_again.setStyleSheet(f"color: {_qc('Accent').name()}; padding: 0 4px;")
+        self.b_again.hide()
+        hv = QVBoxLayout()
+        hv.setSpacing(4)
+        hv.addStretch(1)
+        hv.addWidget(self.cap)
+        hv.addWidget(self.head)
+        hv.addLayout(hbox(self.meta_lb, self.b_again, "stretch", spacing=6))
+        v.addLayout(hbox(self.cover, 16, hv, spacing=0))
+        v.addSpacing(12)
+
+        # ---- the plan: one line saying what happens, Change..., Download
+        pc, pl = card(margins=(16, 12, 12, 12), spacing=10)
+        self.plan = label("", None, wrap=True)
+        self.plan.setMinimumWidth(200)
+        self.b_change = button("Change...", w=104, h=36)
+        self.b_change.setToolTip("Where the songs go (Library, a folder or a zip), where to find them, format and "
+                                 "the rest of the options for this kind of link")
+        self.mode_slot = QHBoxLayout()
+        self.mode_slot.setSpacing(4)
+        self.go = button("Download", "primary", None, 40)
+        self.go.setMinimumWidth(150)
+        row = [self.mode_slot, "stretch", self.b_change]
+        if not with_songs:
+            self.quality = button("Check quality", "ghost", h=36)
+            row.append(self.quality)
+        self.cancel = button("Cancel", w=90, h=40)
+        self.cancel.setEnabled(False)
+        row += [self.go, self.cancel]
+        pl.addWidget(self.plan)
+        pl.addLayout(hbox(*row, spacing=8))
+        v.addWidget(pc)
+        v.addSpacing(8)
+        self.status = ElidedLabel("Ready", "status")
+        self.bar = progress()
+        self.bar.setFixedHeight(6)
+        v.addWidget(self.status)
+        v.addSpacing(4)
+        v.addWidget(self.bar)
+        v.addSpacing(10)
+        self.extra = QVBoxLayout()           # YouTube: only a part
+        v.addLayout(self.extra)
+
+        # ---- songs: filter tabs and what to do with the selected song
+        self.tabs = {}
+        if with_songs:
+            self.check = self.b_again
+            tabs = []
+            for k, text in (("all", "All"), ("ready", "Ready"), ("look", "Needs a look"), ("missing", "Not found"),
+                            ("have", "You have")):
+                b = button(text, "chip", h=30)
+                b.setCheckable(True)
+                b.clicked.connect(lambda _=False, k=k: self.set_view(k))
+                self.tabs[k] = b
+                tabs.append(b)
+            self.tabs["all"].setChecked(True)
+            self.btn_listen = button("\u25b6 Listen", w=86, h=30)
+            self.btn_listen.setToolTip("Open the song that was found, to hear it's the right one")
+            self.btn_search, self.btn_paste, self.btn_skip = (button("Other matches...", w=140, h=30),
+                                                              button("Paste link...", w=106, h=30),
+                                                              button("Skip", w=64, h=30))
+            self.btn_search.setToolTip("Look at other matches on YouTube Music / YouTube and pick one")
+            self.btn_skip.setToolTip("Leave the selected songs out (or take them back in)")
+            self.view_log = button("Log", "ghost", w=56, h=30)
+            self.view_log.setCheckable(True)
+            self.view_songs = self.view_log
+            self.tick_all, self.tick_none = button("Tick all", "ghost", h=30), button("Untick all", "ghost", h=30)
+            self.tick_all.hide()
+            self.tick_none.hide()
+            v.addLayout(hbox(*tabs, "stretch", self.view_log, spacing=6))
+            v.addSpacing(8)
+
+        logc, logl = card(margins=(12, 10, 6, 10))
+        self.stack = QStackedWidget()
+        self.log = LogView(win.file_sink)
+        self.stack.addWidget(self.log)
+        if with_songs:
+            self.list = Table(SONG_COLS, checkable=True)
+            self.list.toggled.connect(lambda row, on: win.song_tick(self, [row], on))
+            self.list.setContextMenuPolicy(Qt.CustomContextMenu)
+            self.list.customContextMenuRequested.connect(self._menu)
+            self.list.doubleClicked.connect(lambda *_: win.song_search(self))
+            self.list.selectionModel().selectionChanged.connect(lambda *_: self.update_actions())
+            for key_ in (Qt.Key_Delete, Qt.Key_Backspace):
+                sc = QShortcut(QKeySequence(key_), self.list, activated=lambda: win.song_skip(self))
+                sc.setContext(Qt.WidgetShortcut)
+            self.stack.addWidget(self.list)
+            self.counts_timer = QTimer(self)
+            self.counts_timer.setSingleShot(True)
+            self.counts_timer.setInterval(120)
+            self.counts_timer.timeout.connect(lambda: win.refresh_counts(self))
+        logl.addWidget(self.stack)
+        if with_songs:
+            self.sel_lb = label("Select a song:", "small")
+            self.why_lb = label("", "small", wrap=True)
+            self.why_lb.hide()
+            self.actions_row = QWidget()
+            al = QVBoxLayout(self.actions_row)
+            al.setContentsMargins(0, 4, 0, 0)
+            al.setSpacing(6)
+            al.addWidget(self.why_lb)
+            al.addLayout(hbox(self.sel_lb, self.btn_listen, self.btn_search, self.btn_paste, self.btn_skip, "stretch",
+                              spacing=6))
+            logl.addWidget(self.actions_row)
+        v.addWidget(logc, 1)
+
+        # ---- the Change... window: where the songs go + every option for this kind of link
+        self.dlg = QDialog(win)
+        self.dlg.setWindowTitle(f"{title}: download options")
+        self.dlg.resize(720, 560)
+        dv = QVBoxLayout(self.dlg)
+        dv.setContentsMargins(20, 16, 20, 14)
+        dv.setSpacing(12)
+        self.dlg_cap = label(title.upper(), "caption")
+        dv.addWidget(self.dlg_cap)
+        dv.addWidget(label("Download options", "title"))
+        self.where_box = QWidget()
+        wl = QVBoxLayout(self.where_box)
+        wl.setContentsMargins(0, 0, 0, 0)
+        wl.setSpacing(6)
+        wl.addWidget(label("Where the songs go", "semi"))
+        self.dest_btns = {}
+        drow = QHBoxLayout()
+        drow.setSpacing(10)
+        for k, text, sub in (("library", "Library", "Sorted by artist / album, one copy per song, a playlist with Update"),
+                             ("folder", "A folder", "Plain files where you choose - nothing moved later"),
+                             ("zip", "A zip", "One file to send, or put on a stick")):
+            b = button(f"{text}\n{sub}", "chip", h=None)
+            b.setCheckable(True)
+            b.setMinimumHeight(58)
+            b.setStyleSheet("text-align: left; padding: 8px 12px;")
+            b.clicked.connect(lambda _=False, k=k: win.set_dest(self, k))
+            self.dest_btns[k] = b
+            drow.addWidget(b, 1)
+        wl.addLayout(drow)
+        dv.addWidget(self.where_box)
         self.dir = line_edit(downloads_dir())
         self.browse, self.open = button("Browse...", w=104, h=30), button("Open", w=90, h=30)
         lb2 = label("Save to", "semi")
         lb2.setFixedWidth(64)
-        lc, ll = card(margins=(16, 10, 16, 10), spacing=10)
         self.save_row = QWidget()
         self.save_row.setLayout(hbox(lb2, self.dir, self.browse, self.open))
-        ll.addWidget(self.save_row)
-        # Music goes into the music folder (sorted Artist / Album, one best copy per song); 'Save to' is for videos
+        dv.addWidget(self.save_row)
         self.mf_row = QWidget()
         lb3 = label("Music to", "semi")
         lb3.setFixedWidth(64)
@@ -166,14 +325,11 @@ class SitePage(QWidget):
         self.mf_row.setLayout(hbox(lb3, self.mf_path, self.mf_change, self.mf_open, win.help_button("music")))
         self.mf_change.clicked.connect(lambda: win.change_music_folder())
         self.mf_open.clicked.connect(lambda: win.open_folder(str(win.mf.archive if win.mf.archive.exists() else win.mf.root)))
-        ll.addWidget(self.mf_row)
-        v.addWidget(lc)
-        v.addSpacing(10)
-
-        self.opt_card, ol = card(None, margins=(16, 10, 16, 12), spacing=10)
+        dv.addWidget(self.mf_row)
+        dv.addWidget(self.have_in)
+        self.opt_card = QFrame()
         self.opt_toggle = button("", "caption", h=None)
-        self.opt_toggle.clicked.connect(lambda: self.set_options_open(not self.opt_body.isVisible()))
-        ol.addWidget(self.opt_toggle)
+        self.opt_toggle.hide()
         self.opt_body = QWidget()
         ob = QVBoxLayout(self.opt_body)
         ob.setContentsMargins(0, 0, 0, 0)
@@ -191,62 +347,17 @@ class SitePage(QWidget):
         ob.addLayout(self.fields)
         ob.addSpacing(4)
         ob.addLayout(self.checks)
-        ol.addWidget(self.opt_body)
-        self.set_options_open(True)
-        v.addWidget(self.opt_card)
-        v.addSpacing(14)
-
-        self.go = button("Download", "primary", 150, 40)
-        row = [self.go]
-        if with_songs:
-            self.check = button("Check", w=104, h=40)
-            row.append(self.check)
-        else:
-            self.quality = button("Check quality", w=124, h=40)
-            row.append(self.quality)
-        self.cancel = button("Cancel", w=96, h=40)
-        self.cancel.setEnabled(False)
-        row.append(self.cancel)
-        self.to_lib = button("Library \u203a", "ghost", w=96, h=40)
-        self.to_lib.setToolTip("Open the Library (recent downloads first) to fix tags and cover art")
-        self.to_lib.clicked.connect(lambda: win.show_library_recent())
-        row.append(self.to_lib)
-        self.status = ElidedLabel("Ready", "status")
-        self.bar = progress()
-        sv = QVBoxLayout()
-        sv.setSpacing(8)
-        sv.setContentsMargins(10, 0, 0, 0)
-        sv.addWidget(self.status)
-        sv.addWidget(self.bar)
-        v.addLayout(hbox(*row, sv, spacing=8))
-        v.addSpacing(14)
-
-        if with_songs:
-            self.view_songs, self.view_log = button("Songs", w=84, h=28), button("Log", "primary", 64, 28)
-            self.tick_all, self.tick_none = button("Tick all", "ghost", w=84, h=28), button("Untick all", "ghost", w=96, h=28)
-            self.btn_search, self.btn_paste, self.btn_skip = (button("Search...", w=100, h=28),
-                                                              button("Paste link...", w=124, h=28),
-                                                              button("Skip / unskip", w=124, h=28))
-            v.addLayout(hbox(self.view_songs, self.view_log, 6, self.tick_all, self.tick_none, "stretch",
-                             self.btn_search, self.btn_paste, self.btn_skip))
-            v.addSpacing(8)
-
-        logc, logl = card(margins=(12, 10, 6, 10))
-        self.stack = QStackedWidget()
-        self.log = LogView(win.file_sink)
-        self.stack.addWidget(self.log)
-        if with_songs:
-            self.list = Table(SONG_COLS, checkable=True)
-            self.list.toggled.connect(lambda row, on: win.song_tick(self, [row], on))
-            self.list.setContextMenuPolicy(Qt.CustomContextMenu)
-            self.list.customContextMenuRequested.connect(self._menu)
-            self.list.doubleClicked.connect(lambda *_: win.song_search(self))
-            for key in (Qt.Key_Delete, Qt.Key_Backspace):
-                sc = QShortcut(QKeySequence(key), self.list, activated=lambda: win.song_skip(self))
-                sc.setContext(Qt.WidgetShortcut)
-            self.stack.addWidget(self.list)
-        logl.addWidget(self.stack)
-        v.addWidget(logc, 1)
+        from PySide6.QtWidgets import QScrollArea
+        osc = QScrollArea()
+        osc.setWidgetResizable(True)
+        osc.setFrameShape(QFrame.NoFrame)
+        osc.setWidget(self.opt_body)
+        dv.addWidget(osc, 1)
+        self.dlg_note = label(f"Saved for the next {title} links too.", "small")
+        b_done = button("Done", "primary", 100, 36)
+        b_done.clicked.connect(self.dlg.accept)
+        dv.addLayout(hbox(self.dlg_note, "stretch", b_done))
+        self.dlg.finished.connect(lambda *_: win.options_changed(self))
 
         # wiring
         self.paste.clicked.connect(self._paste)
@@ -255,18 +366,18 @@ class SitePage(QWidget):
         self.cancel.clicked.connect(lambda: win.cancel_for(self))
         self.go.clicked.connect(lambda: win.invoke_download(self))
         self.url.returnPressed.connect(lambda: win.invoke_download(self))
+        self.b_change.clicked.connect(lambda: win.open_options(self))
         if self.check:
-            self.check.clicked.connect(lambda: win.invoke_check(self))
-            self.view_songs.clicked.connect(lambda: win.show_song_view(self, True))
-            self.view_log.clicked.connect(lambda: win.show_song_view(self, False))
+            self.b_again.clicked.connect(lambda: win.invoke_check(self))
+            self.view_log.clicked.connect(lambda on: win.show_song_view(self, not on))
+            self.btn_listen.clicked.connect(lambda: win.song_open(self))
             self.btn_search.clicked.connect(lambda: win.song_search(self))
             self.btn_paste.clicked.connect(lambda: win.song_paste(self))
             self.btn_skip.clicked.connect(lambda: win.song_skip(self))
             self.tick_all.clicked.connect(lambda: win.song_tick(self, None, True))
             self.tick_none.clicked.connect(lambda: win.song_tick(self, None, False))
-            self.tick_all.setToolTip("Download every song in the list")
-            self.tick_none.setToolTip("Untick everything - then tick just the songs you want")
             self.url.textChanged.connect(lambda *_: win.reset_songs_if_stale(self))
+            self.update_actions()
         if self.quality:
             self.quality.clicked.connect(lambda: win.invoke_quality_check(self))
 
@@ -278,9 +389,35 @@ class SitePage(QWidget):
         self.win.drop_on_page(self, e.mimeData())
 
     def set_options_open(self, open_):
-        """The Options panel folds away (click OPTIONS) so the song list gets the room."""
-        self.opt_body.setVisible(open_)
-        self.opt_toggle.setText(("▾  OPTIONS" if open_ else "▸  OPTIONS   (click to change format, quality, folders...)"))
+        """(Options are in the Change... window now.)"""
+
+    def set_view(self, k):
+        self.view = k
+        for kk, b in self.tabs.items():
+            b.setChecked(kk == k)
+        self.win.show_song_view(self, True)
+        self.win.apply_view(self)
+
+    def update_actions(self):
+        if not self.list:
+            return
+        sel = self.list.selected_rows()
+        busy = self.win.is_taken(self)
+        one = len(sel) == 1 and not busy
+        why = ""
+        if len(sel) == 1 and self.songs and sel[0] < len(self.songs):
+            tr = self.songs[sel[0]]
+            self.sel_lb.setText(song_name(tr)[:48] + ":")
+            why = self.win.suspicious(tr) if self.win.verdict(tr) == "look" else ""
+        else:
+            self.sel_lb.setText(f"{len(sel)} selected:" if sel else "Select a song:")
+        self.why_lb.setText(why + ("  - listen, then tick it if it's the right one, or pick Other matches"
+                                   if why and tr.hold else ""))
+        self.why_lb.setStyleSheet("color: #FFD58A;" if not light() else "color: #A86A00;")
+        self.why_lb.setVisible(bool(why))
+        for b in (self.btn_listen, self.btn_search, self.btn_paste):
+            b.setEnabled(one)
+        self.btn_skip.setEnabled(bool(sel) and not busy)
 
     def _paste(self):
         clip = QApplication.clipboard().text().strip()
@@ -294,14 +431,14 @@ class SitePage(QWidget):
 
     def _menu(self, pos):
         m = QMenu(self)
-        for text, fn in (("Search...", self.win.song_search), ("Paste link...", self.win.song_paste),
-                         ("Open match in browser", self.win.song_open), ("Skip / unskip", self.win.song_skip)):
+        for text, fn in (("Listen (open the match)", self.win.song_open), ("Other matches...", self.win.song_search),
+                         ("Paste link...", self.win.song_paste), ("Skip / take back in", self.win.song_skip)):
             m.addAction(text, lambda fn=fn: fn(self))
         m.exec(self.list.viewport().mapToGlobal(pos))
 
     def add_audio_fields(self, row):
         self.afmt, self.aq = combo(AUDIO_FORMATS), combo(AUDIO_QUALITIES)
-        self.f_afmt, self.f_aq = field("Audio format", self.afmt), field("Audio quality", self.aq)
+        self.f_afmt, self.f_aq = field("Keep the files as", self.afmt), field("Audio quality", self.aq)
         self.fields.addWidget(self.f_afmt, row, 0)
         self.fields.addWidget(self.f_aq, row, 1)
         self.afmt.currentIndexChanged.connect(self.update_aq)
@@ -331,20 +468,23 @@ class SitePage(QWidget):
         for w, wide in self.check_items:
             hidden = w.parent() is not None and w.isHidden()     # not placed yet = not hidden on purpose
             if not wide and not hidden:
-                g.addWidget(w, i // 4, i % 4)
+                g.addWidget(w, i // 3, i % 3)
                 i += 1
-        row = (i + 3) // 4
+        row = (i + 2) // 3
         for w, wide in self.check_items:
             if wide:
-                g.addWidget(w, row, 0, 1, 4)
+                g.addWidget(w, row, 0, 1, 3)
                 row += 1
 
 
 def build_youtube(win):
     c = SitePage(win, "yt", "YouTube", "Videos, music, playlists and channels from YouTube - and 1000+ other sites yt-dlp supports.",
                  "Paste a YouTube link (video, playlist, channel) or a link from another site")
-    c.mode_video, c.mode_audio = button("Video", "primary", h=30), button("Audio only", h=30)
-    c.fields.addWidget(field("Download", hbox(c.mode_video, c.mode_audio)), 0, 0)
+    c.mode_video, c.mode_audio = button("Video", "primary", w=78, h=36), button("Audio", w=78, h=36)
+    c.mode_video.setToolTip("Download the video (to Save to)")
+    c.mode_audio.setToolTip("Only the sound, as a song (Library, a folder or a zip)")
+    c.mode_slot.addWidget(c.mode_video)
+    c.mode_slot.addWidget(c.mode_audio)
     c.pl = combo(["Only this video", "Whole playlist", "Selected items"])
     c.items = line_edit("", "e.g. 1-10, 15")
     c.items.hide()
@@ -366,8 +506,11 @@ def build_youtube(win):
                      "to the end. Formats: 90, 1:30, 1:02:30 or 1h2m30s. Cut to the exact second (a bit slower).")
     c.cut_clear = button("Clear", "ghost", h=28)
     c.cut_clear.clicked.connect(lambda: (c.cut_from.clear(), c.cut_to.clear()))
-    c.fields.addWidget(field("Only a part  (optional - cut a long video or mix)",
-                             hbox(c.cut_from, label("to", "small"), c.cut_to, c.cut_clear, "stretch")), 3, 0, 1, 2)
+    c.cut_row = QWidget()
+    c.cut_row.setLayout(hbox(label("Only a part  (optional - cut a long video or mix)", "small"), 8, c.cut_from,
+                             label("to", "small"), c.cut_to, c.cut_clear, "stretch"))
+    c.extra.addWidget(c.cut_row)
+    c.extra.addSpacing(8)
     c.add_checks([("folder", "Playlist folder", True), ("number", "Number the files", False),
                   ("skip", "Skip downloaded ones", False), ("thumb", "Embed cover art", True),
                   ("meta", "Embed tags", True), ("chap", "Embed chapters", False),
@@ -400,6 +543,7 @@ def build_soundcloud(win):
                   ("skip", "Skip songs I already have", True), ("thumb", "Embed cover art", True),
                   ("meta", "Embed tags", True)])
     c.sc_src = combo(SC_SOURCES)
+    c.sc_src.setMinimumWidth(330)
     c.sc_src.setToolTip("Locked tracks (SoundCloud Go+ / label releases, only a preview plays) can't be downloaded "
                         "from SoundCloud. The app finds them on Soulseek or YouTube Music by artist, title and "
                         "length. 'Soulseek first' tries Soulseek for every track (FLAC / 320 kbps) and only takes "
@@ -467,10 +611,13 @@ class MainWindow(QMainWindow):
                       # every key must be listed here, or it isn't read back after a restart
                       "SlskUser": "", "SlskPass": "", "SlskPort": 0, "SlskAuto": False,
                       "Shuffle": False, "Repeat": "off", "AlbumSort": "Artist",
-                      "MusicRoot": "", "Welcomed": "", "RbxPlaylists": {}, "Recent": []}
+                      "MusicRoot": "", "Welcomed": "", "RbxPlaylists": {}, "Recent": [],
+                      "Mode": "library", "DownloadAs": "folder", "SaveTo": "", "ShowDownloads": True}
         from .archive import MusicFolder
+        from .history import History
         self.mf = MusicFolder()
         self.mf.trash = move_to_trash
+        self.history = History()
         self.music = Music()
         self.player = Player()
 
@@ -532,13 +679,29 @@ class MainWindow(QMainWindow):
         from .library_page import MiniPlayer
         self.mini = MiniPlayer(self.libpage)
         self.mini_slot.addWidget(self.mini)
+        self.side_slot.addWidget(self.libpage.listen.side)
+        self.libpage.listen.side.itemClicked.connect(lambda *_: self.side_bottom.clearSelection())
         from .guide import GuidePage
+        from .pages import DownloadsPanel, FindHome, SettingsPage
         self.guide = GuidePage(self)
         self.pages["guide"] = self.guide
+        self.settings_page = SettingsPage(self)
+        self.pages["settings"] = self.settings_page
+        self.find_home = FindHome(self)
+        self.dl_stack.insertWidget(0, self.find_home)
+        from .search_page import SearchResults
+        self.search_page = SearchResults(self)
+        self.dl_stack.addWidget(self.search_page)
+        self.pages["search"] = self.search_page
+        self.dl_panel = DownloadsPanel(self)
+        self.dl_row.addWidget(self.dl_panel)
+        self.dl_panel.setVisible(True)
         self.stack.addWidget(self.dl_page)
         self.stack.addWidget(self.libpage)
         self.stack.addWidget(self.cv)
         self.stack.addWidget(self.guide)
+        self.stack.addWidget(self.settings_page)
+        QShortcut(QKeySequence.Paste, self, activated=self.paste_anywhere)
         for c in self.ctxs.values():
             c.url.textChanged.connect(lambda *_: self.update_badge())
 
@@ -547,6 +710,10 @@ class MainWindow(QMainWindow):
         self.start_page = "yt"
         self.load_settings()
         self.set_music_root(self.prefs.get("MusicRoot") or None)
+        self.toggle_downloads(bool(self.prefs.get("ShowDownloads", True)))
+        if not self.library_mode():
+            self.libpage.listen.where = ("downloaded", None)
+        self.libpage.listen.build_side()
         self.libpage.listen.apply_prefs()      # shuffle / repeat / album sort from the saved settings
         self.backdrop.set_moving(self.prefs.get("MovingBg", True))
         self.set_yt_mode(self.yt.mode)
@@ -559,55 +726,60 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ sidebar
     def _build_sidebar(self):
+        """Find, the Library (or your downloads and folders in Just download mode), your playlists - and at the
+        bottom Convert, Settings and the Guide."""
+        from PySide6.QtWidgets import QListWidget, QListWidgetItem
+        from PySide6.QtCore import QSize
+        from .listening import draw_icon, side_css
+        from .theme import qc
         side = QFrame()
         side.setObjectName("side")
-        side.setFixedWidth(200)
+        side.setFixedWidth(226)
         v = QVBoxLayout(side)
-        v.setContentsMargins(12, 20, 12, 14)
+        v.setContentsMargins(10, 18, 10, 12)
         v.setSpacing(4)
         brand = {"y2k": ("ultimate", "~*dj downloader*~")}.get(theme_name(), ("ULTIMATE", "DJ DOWNLOADER"))
         v.addLayout(hbox(6, Logo(30), 6, label(brand[0], "brand"), "stretch"))
         sub = label(brand[1], "brand2")
         sub.setContentsMargins(6, 2, 0, 0)
         v.addWidget(sub)
-        v.addSpacing(18)
-        self.nav = {}
-
-        def cap(t):
-            lb = label(t, "caption")
-            lb.setContentsMargins(12, 0, 0, 4)
-            v.addWidget(lb)
-        cap("MENU")
-        for key, text, color in (("dl", "Download", "Accent"), ("lib", "Library", "Glow"), ("cv", "Convert", "Hot"),
-                                 ("guide", "Guide", "Accent")):
-            self.nav[key] = NavItem(key, text, color)
-            self.nav[key].clicked.connect(self.show_page)
-            v.addWidget(self.nav[key])
-        v.addStretch(1)
+        v.addSpacing(12)
+        self.side_slot = QVBoxLayout()              # the Library's list (made with the Library)
+        self.side_slot.setContentsMargins(0, 0, 0, 0)
+        v.addLayout(self.side_slot, 1)
+        self.side_bottom = QListWidget()
+        self.side_bottom.setStyleSheet(side_css())
+        self.side_bottom.setFrameShape(QFrame.NoFrame)
+        self.side_bottom.setIconSize(QSize(17, 17))
+        self.side_bottom.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.side_bottom.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.nav_items = {}
+        for key, text, icon in (("cv", "Convert", "convert"), ("settings", "Settings", "gear"), ("guide", "Guide", "book")):
+            it = QListWidgetItem(draw_icon(icon, qc("Accent").name(), 17), text)
+            it.setData(Qt.UserRole, (key, None))
+            it.setSizeHint(QSize(180, 32))
+            self.side_bottom.addItem(it)
+            self.nav_items[key] = it
+        self.side_bottom.setFixedHeight(3 * 32 + 6)
+        self.side_bottom.itemClicked.connect(lambda it: self.show_page(it.data(Qt.UserRole)[0]))
+        v.addWidget(self.side_bottom)
         self.app_update = button("", "link", h=None)
         self.app_update.hide()
         self.app_update.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.app_update.property("url"))))
         v.addWidget(self.app_update)
-        self.tool_label = label("", "small", wrap=True)
-        self.tool_label.setContentsMargins(4, 0, 0, 6)
-        v.addWidget(self.tool_label)
         self.viz = Visualizer(self.audible_samples)
         v.addWidget(self.viz)
         self.mini_slot = QVBoxLayout()               # the Library's mini player goes here (made with the Library)
         self.mini_slot.setContentsMargins(0, 6, 0, 0)
         v.addLayout(self.mini_slot)
-        v.addSpacing(6)
-        self.btn_music = button("", "ghost", h=30)
+        # these live on the Settings page
+        self.tool_label = label("", "small", wrap=True)
+        self.btn_music = button("", "secondary", h=28)
         self.btn_music.clicked.connect(self.music_menu)
-        v.addWidget(self.btn_music)
-        v.addSpacing(6)
-        self.btn_logs = button("Open logs folder", h=34)
-        self.btn_tools = button("Tools && updates", h=34)
+        self.btn_logs = button("Open logs folder", h=28)
+        self.btn_tools = button("Tools && updates", h=28)
         self.btn_logs.clicked.connect(lambda: (LOG_DIR.mkdir(parents=True, exist_ok=True), self.open_folder(str(LOG_DIR))))
         self.btn_tools.clicked.connect(lambda: ToolsDialog(self).exec())
-        v.addWidget(self.btn_logs)
-        v.addSpacing(6)
-        v.addWidget(self.btn_tools)
         return side
 
     # ------------------------------------------------------------ command bar: paste ANY link / drop a file
@@ -634,14 +806,14 @@ class MainWindow(QMainWindow):
         hl.setSpacing(8)
         prompt = label(">_" if hacker() else "", None)
         prompt.setObjectName("prompt")
-        self.cmd = line_edit("", "paste ANY link, drop a file - or type a song / album to search for it")
+        self.cmd = line_edit("", "Paste a link, or search for a song or album")
         self.cmd.setAcceptDrops(False)
         self.cmd.setMinimumHeight(34)
         b_paste, b_go = button("Paste", w=80, h=34), button("GO", "primary", 70, 34)
-        b_file = button("Open file...", w=110, h=34)
-        b_file.setToolTip("A playlist file: CSV from exportify.net, TuneMyMusic or Soundiiz, or a text file with one "
-                          "song link per line. Audio / video files go to Convert.")
-        b_file.clicked.connect(self.cmd_open_file)
+        self.b_downloads = button("Downloads", "secondary", h=34)
+        self.b_downloads.setCheckable(True)
+        self.b_downloads.setToolTip("Show / hide the Downloads list next to Find")
+        self.b_downloads.clicked.connect(self.toggle_downloads)
         self.b_recent = button("Recent  \u25be", w=96, h=34)
         self.b_recent.setToolTip("The links and albums you had here lately")
         self.b_recent.clicked.connect(self.recent_menu)
@@ -652,15 +824,16 @@ class MainWindow(QMainWindow):
             hl.addWidget(prompt)
         hl.addWidget(self.cmd, 1)
         hl.addWidget(self.b_recent)
-        hl.addWidget(b_file)
         hl.addWidget(b_paste)
         hl.addWidget(b_go)
+        hl.addWidget(self.b_downloads)
         outer.addWidget(bar)
         self.cmd_hint = ElidedLabel("", "small")
         self.cmd_hint.setContentsMargins(4, 4, 0, 0)
         outer.addWidget(self.cmd_hint)
         w = QWidget()
         w.setLayout(outer)
+        self.cmd_wrap = w
         return w
 
     # ------------------------------------------------------------ Recent + search by name
@@ -678,28 +851,26 @@ class MainWindow(QMainWindow):
             a.setEnabled(False)
         for r in rec:
             m.addAction(r.get("text") or r["url"], lambda u=r["url"]: self.cmd_submit(u))
+        m.addSeparator()
+        a = m.addAction("Open a playlist file (exportify, TuneMyMusic, Soundiiz)...", self.cmd_open_file)
+        a.setToolTip("A CSV file, or a text file with one song link per line. Audio / video files go to Convert.")
         if rec:
-            m.addSeparator()
             m.addAction("Clear the list", lambda: self.prefs.update(Recent=[]))
         m.exec(self.b_recent.mapToGlobal(self.b_recent.rect().bottomLeft()))
 
     def cmd_search(self, text):
-        from .search_ui import CatalogSearch
-        d = CatalogSearch(self, text)
-        d.exec()
-        if not d.choice:
-            return
-        kind, val_, q = d.choice
+        """Typed words (not a link): results on Find - online (with covers) and in your library."""
         self.cmd.clear()
-        if kind == "album":
-            self.load_album(val_)
-        else:
-            for i, tr in enumerate(val_, 1):
-                tr.num = i
-            name = song_name(val_[0]) if len(val_) == 1 else f"Search: {q}"
-            self.load_catalog_list(name, f"search: {q} ({len(val_)} song{'s' if len(val_) != 1 else ''})", val_)
+        self.show_page("search")
+        self.search_page.search(text.strip())
+        self.add_recent(f"search: {text.strip()}", f"Search \u00b7 {text.strip()}")
 
-    def load_album(self, album):
+    def get_songs(self, songs, name):
+        for i, tr in enumerate(songs, 1):
+            tr.num = i
+        self.load_catalog_list(name, f"search: {name} ({len(songs)} song{'s' if len(songs) != 1 else ''})", songs)
+
+    def load_album(self, album, download=True):
         from . import catalog
         set_status(self.cmd_hint, "Reading the album's tracklist...", "muted")
 
@@ -707,29 +878,34 @@ class MainWindow(QMainWindow):
             if err or not songs:
                 set_status(self.cmd_hint, f"Couldn't read the album's tracklist: {err or 'it is empty'}", "error")
                 return
+            set_status(self.cmd_hint, "", "muted")
             url = f"album: {album.artist} - {album.title}" + (f" ({album.year})" if album.year else "")
             self.load_catalog_list(f"{album.artist} - {album.title}", url, songs,
-                                   Obj(artist=album.artist, title=album.title, tracks=len(songs)))
+                                   Obj(artist=album.artist, title=album.title, tracks=len(songs)), go=download)
             self.add_recent(f"{album.src}:{album.id}", f"Album \u00b7 {album.artist} - {album.title}")
         in_thread(lambda _: catalog.album_tracks(album), done)
 
-    def load_catalog_list(self, name, url, songs, album=None):
-        """Songs / an album from the catalog search -> a song list on the Spotify page, downloaded right away."""
+    def load_catalog_list(self, name, url, songs, album=None, go=True):
+        """Songs / an album from the catalog search -> a song list on Find, checked like a pasted link (and
+        downloaded straight after with go=True - songs that need a look wait for you)."""
         c = self.sp
         if self.page_is_taken_msg(c):
             return
         for i, tr in enumerate(songs, 1):
-            tr.status, tr.url, tr.url_source, tr.match_title, tr.match_dur, tr.src_q = "pending", "", "", "", 0, ""
+            if tr.status != "manual":
+                tr.status, tr.url, tr.url_source, tr.match_title, tr.match_dur, tr.src_q = "pending", "", "", "", 0, ""
             tr.num = tr.num or i
             tr.folder = tr.folder or ""
+        if not url.startswith("playlist:"):
+            c.fill_pid = None
         c.url.setText(url)
         c.songs, c.songs_url, c.songs_name, c.unread, c.album_job = songs, url, name, 0, album
+        c.checked_at = 0
         self.show_page("sp")
         self.show_songs(c)
         self.show_song_view(c, True)
-        set_status(self.cmd_hint, (f"Album: {len(songs)} songs" if album else f"{len(songs)} song(s)") +
-                   " - downloading (untick songs and press Download again to change it)", "muted")
-        self.invoke_download(c)
+        c.auto_download = bool(go)
+        self.invoke_check(c)
 
     def show_library_recent(self):
         self.show_page("lib")
@@ -780,7 +956,10 @@ class MainWindow(QMainWindow):
             return
         if re.match(r"^(dz|it):\d+$", text):          # an album from Recent
             from . import catalog
-            self.load_album(catalog.album_by_id(text))
+            self.load_album(catalog.album_by_id(text), download=False)
+            return
+        if text.startswith("search: "):
+            self.cmd_search(text[8:])
             return
         links = extract_links(text)
         if not links:
@@ -799,7 +978,8 @@ class MainWindow(QMainWindow):
             set_status(self.cmd_hint, f"{name} -> reading the song list. Untick songs you don't want, then press Download.", "muted")
             self.invoke_check(c)
         else:
-            set_status(self.cmd_hint, f"{name} link -> pick Video or Audio below and press Download", "muted")
+            set_status(self.cmd_hint, f"{name} link -> pick Video or Audio and press Download", "muted")
+            self.probe_link(c)
             c.go.setFocus()
 
     # ------------------------------------------------------------ music
@@ -957,53 +1137,29 @@ class MainWindow(QMainWindow):
         v = QVBoxLayout(w)
         v.setContentsMargins(24, 12, 24, 16)
         v.setSpacing(0)
-        self.chips = {}           # jobs on another page than the one shown: a chip to go back to it
         self.chip_names = {"yt": "YouTube", "sc": "SoundCloud", "sp": "Spotify", "td": "TIDAL"}
-        lrow = QHBoxLayout()
-        lrow.setSpacing(8)
-        self.badge_kind = label("", "caption")
-        self.badge_link = ElidedLabel("", "small")
-        self.badge_clear = button("clear", "ghost", w=64, h=24)
-        self.badge_clear.clicked.connect(self.clear_link)
-        lrow.addWidget(self.badge_kind)
-        lrow.addWidget(self.badge_link, 1)
-        lrow.addWidget(self.badge_clear)
-        for key, text in self.chip_names.items():
-            b = button(text, "chip", h=26)
-            b.clicked.connect(lambda _=False, k=key: self.show_page(k))
-            b.hide()
-            self.chips[key] = b
-            lrow.addWidget(b)
-        v.addLayout(lrow)
-        v.addSpacing(2)
+        self.dl_row = QHBoxLayout()
+        self.dl_row.setSpacing(16)
         self.dl_stack = QStackedWidget()
         for c in (self.yt, self.sc, self.sp, self.td):
             self.dl_stack.addWidget(c)
-        v.addWidget(self.dl_stack, 1)
+        self.dl_row.addWidget(self.dl_stack, 1)
+        v.addLayout(self.dl_row, 1)
         return w
 
     def update_badge(self):
-        """'SOUNDCLOUD SET  Night Drive - 24 songs': what this page is working on (the link decides the page and
-        its options - there are no tabs)."""
-        key = self.current_page if self.current_page in self.ctxs else "yt"
-        c = self.ctxs[key]
-        link = c.url.text().strip()
+        """Find shows the page of the pasted link - or the start screen when nothing is pasted."""
         self.update_activity()
-        if link:
-            kind = describe_link(link, short=True)
-            what = c.songs_name if c.songs and c.songs_url == link and c.songs_name else \
-                (Path(link).name if Path(link).is_file() else link)
-            if c.songs and c.songs_url == link:
-                what += f"  -  {len(c.songs)} song{'s' if len(c.songs) != 1 else ''}"
-            self.badge_kind.setText(kind.upper())
-            self.badge_kind.show()
-            set_status(self.badge_link, what, "normal")
-            self.badge_clear.show()
-        else:
-            self.badge_kind.hide()
-            set_status(self.badge_link, "Paste a link up top (YouTube, SoundCloud, Spotify, TIDAL, 1000+ sites) or type "
-                                        "a song or album to search - the options below change to fit it", "muted")
-            self.badge_clear.hide()
+        if not hasattr(self, "find_home"):
+            return
+        c = self.ctxs.get(self.current_page)
+        if c is None or not (c.url.text().strip() or self.is_taken(c)):
+            self.find_home.refresh()
+            self.dl_stack.setCurrentWidget(self.find_home)
+            return
+        self.dl_stack.setCurrentWidget(c)
+        self.update_header(c)
+        self.refresh_plan(c)
 
     def clear_link(self):
         key = self.current_page
@@ -1016,21 +1172,46 @@ class MainWindow(QMainWindow):
             if c.list:
                 self.show_song_view(c, False)
             self.cmd.setFocus()
+        self.update_badge()
 
     def show_page(self, key):
-        if key == "dl":
-            key = self.current_page if self.current_page in self.ctxs else getattr(self, "last_service", "yt")
+        if key in ("dl", "find"):
+            if self.current_page in self.ctxs:
+                key = self.current_page
+            else:
+                key = getattr(self, "last_service", None) or "yt"
         if key in self.ctxs:
             self.stack.setCurrentWidget(self.dl_page)
-            self.dl_stack.setCurrentWidget(self.ctxs[key])
             self.last_service = key
+        elif key == "search":
+            self.stack.setCurrentWidget(self.dl_page)
+            self.dl_stack.setCurrentWidget(self.search_page)
         else:
             self.stack.setCurrentWidget(self.pages[key])
             if key == "lib":
                 self.libpage.on_show()
-        for k, n in self.nav.items():
-            n.set_selected(k == ("dl" if key in self.ctxs else key))
         self.current_page = key
+        if hasattr(self, "libpage"):                 # the sidebar follows
+            lv = self.libpage.listen
+            side = lv.side
+            side.blockSignals(True)
+            if key in self.ctxs or key == "search":
+                side.setCurrentItem(lv.find_item)
+            elif key == "lib":
+                lv._mark_side(lv.where)
+            else:
+                side.clearSelection()
+                side.setCurrentItem(None)
+            side.blockSignals(False)
+        if hasattr(self, "nav_items"):
+            self.side_bottom.blockSignals(True)
+            self.side_bottom.clearSelection()
+            if key in self.nav_items:
+                self.side_bottom.setCurrentItem(self.nav_items[key])
+            self.side_bottom.blockSignals(False)
+        bar = getattr(self, "cmd_wrap", None)
+        if bar is not None:
+            bar.setVisible(key not in ("settings", "guide"))
         if key in self.ctxs:
             self.update_badge()
             self.cmd.setFocus()
@@ -1059,32 +1240,40 @@ class MainWindow(QMainWindow):
             self.libpage.listen.use_music_folder(self.mf)
             self.libpage.dirty = True
 
+    def library_mode(self):
+        """'Keep a library' (songs sorted into the music folder) or 'Just download' (folders / zips)."""
+        return self.prefs.get("Mode") != "download"
+
+    def dest_of(self, c):
+        """Where this page's songs go: "library", "folder" or "zip". Videos always go to a folder."""
+        if c is None or c not in self.ctxs.values():
+            return "folder"
+        if c.key == "yt" and c.mode != "audio":
+            return "folder"
+        d = c.dest or ("library" if self.library_mode() else self.prefs.get("DownloadAs") or "folder")
+        if d == "library" and not self.library_mode():
+            d = self.prefs.get("DownloadAs") or "folder"
+        return d if d in ("library", "folder", "zip") else "folder"
+
     def is_music_job(self, c):
-        """Songs go into the music folder; videos (YouTube 'Video') go to 'Save to'."""
-        return c is not None and c in self.ctxs.values() and (c.key != "yt" or c.mode == "audio")
+        """Songs go into the music folder (Library); videos, folders and zips go to 'Save to'."""
+        return self.dest_of(c) == "library"
 
     def update_save_rows(self):
-        mf = getattr(self, "mf", None)
         for c in self.ctxs.values():
-            music = self.is_music_job(c)
-            c.save_row.setVisible(not music)
-            c.mf_row.setVisible(music)
-            if mf:
-                c.mf_path.setText(str(mf.root) + ("" if mf.available else "   - not there (drive not plugged in?)"))
-            for w in (c.folder, c.number):      # the archive sorts by artist / album, playlists keep the order
-                if w is not None:
-                    w.setVisible(not music)
-            c.reflow_checks()
+            self.sync_dest(c)
 
     def music_folder_ready(self, c):
         if not self.mf.available:
-            set_status(c.status, f"Your music folder isn't there ({self.mf.root}) - plug in the drive, or pick "
-                                 "another one under 'Music to > Change...'", "warn")
+            if c is not None:
+                set_status(c.status, f"Your music folder isn't there ({self.mf.root}) - plug in the drive, or pick "
+                                     "another one in Settings", "warn")
             return False
         try:
             self.mf.ensure()
         except OSError as e:
-            set_status(c.status, f"Can't write to your music folder: {e}", "error")
+            if c is not None:
+                set_status(c.status, f"Can't write to your music folder: {e}", "error")
             return False
         return True
 
@@ -1169,6 +1358,8 @@ class MainWindow(QMainWindow):
             n = {"new": 0, "upgraded": 0, "had": 0, "error": 0}
             lib = self.libpage.lib
             r.filed_paths = r.filed_paths or []
+            r.filed_info = r.filed_info or []
+            from .library import quality_text
             for e, dest, how, old, t in res:
                 n[how] = n.get(how, 0) + 1
                 if how == "error":
@@ -1176,6 +1367,9 @@ class MainWindow(QMainWindow):
                     continue
                 if e.tr:
                     e.tr.path = dest
+                oldq = quality_text(lib.tracks[old]) if old and old in lib.tracks else ""
+                newq = quality_text(t) if t else ""
+                r.filed_info.append((dest, how, oldq, newq, e.tr))
                 r.filed_paths.append(dest)
                 if old:
                     lib.tracks.pop(old, None)
@@ -1216,7 +1410,7 @@ class MainWindow(QMainWindow):
         already had are in it too; songs that weren't found show as missing (Update tries them again)."""
         r = self.run
         url = (r.url or "").strip()
-        if r.upgrade or url.startswith(("search:", "album:", "upgrade:")):
+        if r.upgrade or url.startswith(("search:", "album:", "upgrade:", "playlist:")):
             return
         if m is not None and c.songs and c.songs_url == url and len(c.songs) >= 2:
             if c.album_job or all(t.in_album for t in c.songs):
@@ -1240,9 +1434,179 @@ class MainWindow(QMainWindow):
             return
         pl, made = self.libpage.listen.save_download_playlist(name, (r.url or "").strip(), c.key, entries, full)
         if pl:
+            r.pid = pl["id"]
             have = sum(1 for p in pl["paths"] if not p.startswith("missing:"))
             c.log.add(f"> Playlist \"{pl['name']}\" {'is' if made else 'updated'} in your Library ({have} songs"
                       + (f", {len(pl['paths']) - have} missing" if len(pl["paths"]) > have else "") + ")", "Accent")
+
+    def pack_run(self, c, m, then):
+        """Folder / zip runs: copy in the songs you already have (so it is the whole playlist), write a playlist
+        file in list order, and for a zip pack it all into one .zip next to where you save. Then then()."""
+        import shutil
+        import zipfile
+        from .library import AUDIO_EXTS
+        r = self.run
+        stage = Path(r.dir)
+        url = (r.url or "").strip()
+        songs = [tr for tr in (c.songs or []) if tr.status != "skip"] \
+            if m is not None and c.songs and c.songs_url == url else []
+        copies = []
+        if r.have_in and songs and not self.cancelled:
+            for tr in songs:
+                if tr.status != "owned":
+                    continue
+                src = tr.owned_path or self.match_owned(tr)
+                if not src or not Path(src).exists():
+                    continue
+                f = self.match_file(m, tr)
+                copies.append((src, stage / f.sub / (f.name + Path(src).suffix.lower()), tr))
+        zipping = r.dest == "zip"
+        name = safe_name(r.name or c.songs_name or "Download").strip()[:90] or "Download"
+        out_dir = Path(r.out_dir or downloads_dir())
+
+        def work(report):
+            res = Obj(copied=0, zip="", m3u="", files=0)
+            for i, (src, dest, tr) in enumerate(copies, 1):
+                report(f"Copying in the songs you have... {i} of {len(copies)}")
+                try:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    if not dest.exists():
+                        shutil.copy2(src, dest)
+                    tr.path = str(dest)
+                    tr.copied = True
+                    res.copied += 1
+                except OSError:
+                    pass
+            # the playlist file, in the list's order
+            if len(songs) > 1 or (zipping and not songs):
+                if songs:
+                    paths = []
+                    for tr in songs:
+                        p = tr.path if tr.path and Path(tr.path).exists() else None
+                        if not p and tr.file:
+                            p = self.find_song_file(tr)
+                        if p:
+                            paths.append(Path(p))
+                else:
+                    paths = sorted(f for f in stage.rglob("*") if f.suffix.lower() in AUDIO_EXTS)
+                if paths:
+                    subs = {p.parent for p in paths}
+                    home = subs.pop() if len(subs) == 1 else (stage if zipping else Path(r.dir))
+                    m3u = home / f"{name}.m3u8"
+                    lines = ["#EXTM3U"]
+                    for p in paths:
+                        try:
+                            lines.append(str(p.relative_to(home)).replace("\\", "/"))
+                        except ValueError:
+                            lines.append(str(p))
+                    try:
+                        m3u.write_text("\n".join(lines) + "\n", "utf-8")
+                        res.m3u = str(m3u)
+                    except OSError:
+                        pass
+            if not zipping:
+                return res
+            files = [f for f in stage.rglob("*") if f.is_file()]
+            res.files = sum(1 for f in files if f.suffix.lower() in AUDIO_EXTS)
+            if res.files:
+                out_dir.mkdir(parents=True, exist_ok=True)
+                z = out_dir / f"{name}.zip"
+                n = 2
+                while z.exists():
+                    z = out_dir / f"{name} ({n}).zip"
+                    n += 1
+                tmp = z.with_name(z.name + ".partial")
+                with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED, allowZip64=True) as zf:
+                    for i, f in enumerate(sorted(files), 1):
+                        report(f"Making the zip... {i} of {len(files)}")
+                        zf.write(f, f"{name}/{f.relative_to(stage).as_posix()}")
+                os.replace(tmp, z)
+                res.zip = str(z)
+            shutil.rmtree(stage, ignore_errors=True)
+            return res
+
+        def done(res, err):
+            if err:
+                c.log.add(f"    could not finish the {'zip' if zipping else 'folder'}: {err}", "Danger")
+            elif res:
+                if res.copied:
+                    c.log.add(f"> Copied in {res.copied} song(s) you already have", "Success")
+                if res.m3u and not zipping:
+                    c.log.add(f"> Playlist file: {res.m3u}", "Muted")
+                if res.zip:
+                    r.zip_path = res.zip
+                    c.log.add(f"> Zip: {res.zip}  ({res.files} songs)", "Success")
+                elif zipping:
+                    c.log.add("    nothing to put in a zip", "Warn")
+            then()
+
+        if not copies and not zipping and len(songs) < 2:
+            then()
+            return
+        set_status(c.status, "Making the zip..." if zipping else "Finishing the folder...")
+        in_thread(work, done, lambda t: set_status(c.status, t))
+
+    def record_history(self, c, m=None):
+        """One row in Downloaded: what the run was, where it went, and what happened to each song."""
+        r = self.run
+        url = (r.url or "").strip()
+        if not url or r.recorded:
+            return
+        r.recorded = True
+        dest = "video" if (c.key == "yt" and not r.is_audio) else (r.dest or ("library" if r.archive else "folder"))
+        filed = {id(x[4]): x for x in (r.filed_info or []) if x[4] is not None}
+        lst = list(c.songs) if (m is not None and c.songs and c.songs_url == url) else (list(m.tracks) if m else [])
+        songs = []
+        for tr in lst:
+            st, f = tr.status, filed.get(id(tr))
+            path = (f[0] if f else None) or tr.path or (tr.owned_path if st == "owned" else None)
+            detail = ""
+            if st == "skip":
+                w = "skipped"
+            elif st in ("owned", "exists"):
+                w = "copied" if tr.copied else "had"
+            elif st in ("missing", "locked", "unavailable", "not-slsk"):
+                w = "missing"
+            elif st == "failed":
+                w = "failed"
+            elif st in ("done", "done-check", "done-fake"):
+                w = {"done-check": "look", "done-fake": "fake"}.get(st, "new" if dest == "library" else "done")
+                if f and st == "done":
+                    w = {"upgraded": "upgraded", "had": "had"}.get(f[1], w)
+                    if f[1] == "upgraded" and f[2]:
+                        detail = f"{f[2]} → {f[3]}"
+                    elif f[1] == "had":
+                        detail = "you had it as good or better"
+            else:
+                continue                        # not got to (cancelled)
+            songs.append({"t": song_name(tr), "w": w, "p": path or "", "q": tr.src_q or "", "d": detail})
+        if not lst:
+            for dest_path, how, oldq, newq, _ in r.filed_info or []:
+                w = {"new": "new", "upgraded": "upgraded", "had": "had"}.get(how, "done")
+                songs.append({"t": Path(dest_path).stem, "w": w, "p": dest_path, "q": newq,
+                              "d": f"{oldq} → {newq}" if w == "upgraded" and oldq else ""})
+            if not r.filed_info:
+                for f in dict.fromkeys((r.files or []) + (r.vfiles or [])):
+                    songs.append({"t": Path(f).stem, "w": "done", "p": "" if r.zip_path else f, "q": "", "d": ""})
+            for k, v in (r.fails or {}).items():
+                if not k.startswith("error"):
+                    songs.append({"t": k, "w": "failed", "p": "", "q": "", "d": str(v)[:120]})
+        if not songs:
+            return
+        where = r.zip_path or ""
+        if not where and dest in ("folder", "video"):
+            got = [Path(x["p"]) for x in songs if x.get("p") and x["w"] in ("done", "new", "look", "fake", "copied")]
+            parents = {p.parent for p in got}
+            where = str(parents.pop()) if len(parents) == 1 else (r.out_dir or r.dir or "")
+        name = r.name or c.songs_name or describe_link(url, short=True)
+        if url.startswith("upgrade:"):
+            name = "Upgrade"
+        cover = next((x["p"] for x in songs if x.get("p") and x["w"] != "missing"), "")
+        e = self.history.add({"name": name, "kind": describe_link(url, short=True), "url": url, "service": c.key,
+                              "dest": dest, "where": where, "pid": r.pid or "", "album": bool(c.album_job),
+                              "songs": songs, "status": c.status.text(), "cover": cover})
+        if hasattr(self, "libpage"):
+            self.libpage.listen.history_changed(e)
 
     def update_playlist(self, pid):
         """A downloaded playlist's Update button: read the link again, download only what you don't have yet
@@ -1271,6 +1635,63 @@ class MainWindow(QMainWindow):
             self.invoke_check(c)
         else:
             self.invoke_download(c)
+
+    def get_missing(self, pid):
+        """A playlist's songs you don't have yet: checked and downloaded like a pasted playlist (Library, or in Just
+        download a folder named after the playlist), then they take their place in the playlist."""
+        lv = self.libpage.listen
+        pl = lv.playlists.get(pid)
+        if not pl:
+            return
+        songs = []
+        for p in pl["paths"]:
+            if not p.startswith("missing:"):
+                continue
+            text = p[8:]
+            n = len(songs) + 1
+            if re.match(r"^https?://", text):
+                tr = Obj(title=text, artist="", album="", dur=0, num=n, url=text, url_source="manual", status="manual",
+                         match_title="(your link)", match_dur=0, src_q="", id=f"pl{n}")
+            else:
+                a, _, t = text.partition(" - ")
+                tr = Obj(artist=a if t else "", title=t or a, album="", dur=0, num=n, id=f"pl{n}")
+            tr.pl_entry, tr.folder = p, pl["name"]
+            songs.append(tr)
+        if not songs:
+            return
+        c = self.sp
+        if self.page_is_taken_msg(c):
+            return
+        if c.folder is not None:
+            c.folder.setChecked(True)
+        c.fill_pid = pid
+        self.load_catalog_list(pl["name"], f"playlist: {pl['name']} ({len(songs)} to get)", songs)
+
+    def fill_playlist(self, c):
+        """After Get missing songs: the downloaded songs replace their 'missing:' places in the playlist."""
+        pid = c.fill_pid
+        c.fill_pid = None
+        self.run.pid = pid
+        lv = self.libpage.listen
+        pl = lv.playlists.get(pid) if pid else None
+        if not pl:
+            return
+        n = 0
+        for tr in c.songs or []:
+            if not tr.pl_entry or tr.pl_entry not in pl["paths"]:
+                continue
+            path = None
+            if tr.status in ("done", "done-check", "done-fake"):
+                path = tr.path if tr.path and Path(tr.path).exists() else self.find_song_file(tr)
+            elif tr.status in ("owned", "exists"):
+                path = tr.owned_path or (self.find_song_file(tr) if tr.file else None)
+            if path:
+                pl["paths"][pl["paths"].index(tr.pl_entry)] = path
+                n += 1
+        lv.playlists.save()
+        lv.playlist_changed(pid)
+        if n:
+            c.log.add(f"> {n} song(s) are in the playlist \u201c{pl['name']}\u201d now", "Accent")
 
     def start_upgrade(self, tracks):
         """Upgrade low-quality songs: a song list on the Spotify page, looked up on Soulseek only. A better file
@@ -1366,6 +1787,8 @@ class MainWindow(QMainWindow):
         for w in (c.f_afmt, c.f_aq):
             w.setVisible(audio)
         self.update_save_rows()
+        self.refresh_plan(c)
+        self.update_header(c)
 
     def stop_tool(self):
         self.cancelled = True
@@ -1440,9 +1863,11 @@ class MainWindow(QMainWindow):
             queued = self.is_queued(c)
             c.go.setEnabled(not running and not queued)
             c.cancel.setEnabled(running or queued)
+            c.b_change.setEnabled(not running and not queued)
             if c.check:
-                for b in (c.check, c.btn_search, c.btn_paste, c.btn_skip, c.tick_all, c.tick_none):
+                for b in (c.check, c.tick_all, c.tick_none):
                     b.setEnabled(not running and not queued)
+                c.update_actions()
             if c.quality:
                 c.quality.setEnabled(not running and not queued)
             tip = ("" if not self.busy or running or queued else
@@ -1455,31 +1880,394 @@ class MainWindow(QMainWindow):
         self.update_activity()
 
     def update_activity(self):
-        """Live progress of jobs on the other pages (a chip to go back to them) and in the sidebar."""
-        if not hasattr(self, "chips"):
-            return
-        for k, b in self.chips.items():
-            c = self.ctxs[k]
-            name = self.chip_names[k]
-            here = self.current_page == k
-            if self.busy and c is self.job_ctx and not here:
-                pct = c.bar.value() / 10
-                b.setText(f"\u21e3 {name} {pct:.0f}%" if pct > 0 else f"\u21e3 {name} ...")
-                b.setToolTip(c.status.text() + "\n(click to see it)")
-                b.show()
-            elif self.is_queued(c) and not here:
-                b.setText(f"\u25f7 {name} queued")
-                b.setToolTip(c.status.text())
-                b.show()
-            else:
-                b.hide()
+        """Live progress in the sidebar (Find / Convert) and the Downloads panel next to Find."""
         dl_running = self.busy and self.job_ctx in self.ctxs.values()
         cv_running = self.busy and self.job_ctx is self.cv
         pct = lambda v: f"{v:.0f}%" if v >= 1 else "..."  # noqa: E731
-        self.nav["dl"].set_badge(pct(self.ctxs_bar_pct()) if dl_running else
-                                 ("queued" if any(q[0] in self.ctxs.values() for q in self.job_queue) else ""))
-        self.nav["cv"].set_badge(pct(self.cv.bar.value() / 10) if cv_running else
-                                 ("queued" if self.is_queued(self.cv) else ""))
+        lv = getattr(getattr(self, "libpage", None), "listen", None)
+        it = getattr(lv, "find_item", None) if lv else None
+        if it is not None:
+            queued = any(q[0] in self.ctxs.values() for q in self.job_queue)
+            badge = pct(self.ctxs_bar_pct()) if dl_running else ("queued" if queued else "")
+            text = "Find" + (f"   \u21e3 {badge}" if badge else "")
+            if it.text() != text:
+                it.setText(text)
+        cv = getattr(self, "nav_items", {}).get("cv")
+        if cv is not None:
+            badge = pct(self.cv.bar.value() / 10) if cv_running else ("queued" if self.is_queued(self.cv) else "")
+            text = "Convert" + (f"   {badge}" if badge else "")
+            if cv.text() != text:
+                cv.setText(text)
+        if hasattr(self, "dl_panel") and self.dl_panel.isVisible():
+            self.dl_panel.refresh()
+        b = getattr(self, "b_downloads", None)
+        if b is not None:
+            n = (1 if dl_running else 0) + sum(1 for q in self.job_queue if q[0] in self.ctxs.values())
+            text = f"Downloads \u00b7 {n} running" if dl_running and n == 1 else \
+                (f"Downloads \u00b7 {n}" if n else "Downloads")
+            if b.text() != text:
+                b.setText(text)
+
+    # ------------------------------------------------------------ Find: header, plan line, Change...
+    def update_header(self, c):
+        url = c.url.text().strip()
+        kind = describe_link(url, short=True) if url else c.title_text
+        svc = {"sp": "#1ED760", "td": "#7CE3F2", "sc": "#FF8A3D", "yt": "#FF5A6E"}.get(c.key, "#7CE3F2")
+        c.cap.setText(kind.upper())
+        c.cap.setStyleSheet(f"color: {svc};")
+        name = c.songs_name if c.songs and c.songs_url == url and c.songs_name else ""
+        if not name and url:
+            name = Path(url).name if not re.match(r"^https?://", url) and Path(url).is_file() else \
+                re.sub(r"^https?://(www\.)?", "", url)[:80]
+        c.head.setText(name or c.title_text)
+        bits = []
+        if c.songs and c.songs_url == url:
+            n = len(c.songs)
+            bits.append(f"{n} song" + ("s" if n != 1 else ""))
+            secs = sum(to_float(t.dur) for t in c.songs)
+            if secs:
+                bits.append(f"{int(secs // 3600)} h {int(secs % 3600 // 60)} min" if secs >= 3600
+                            else f"{round(secs / 60)} min")
+            if c.checked_at:
+                ago = time.time() - c.checked_at
+                bits.append("checked just now" if ago < 120 else f"checked {int(ago // 60)} min ago" if ago < 3600
+                            else "checked " + time.strftime("%H:%M", time.localtime(c.checked_at)))
+        elif c.key == "yt" and url:
+            bits.append("Video" if c.mode != "audio" else "Audio only")
+        c.meta_lb.setText(" \u00b7 ".join(bits))
+        c.b_again.setVisible(bool(c.check and c.songs and c.songs_url == url and not self.is_taken(c)))
+        c.b_again.setText("Check again" if c.checked_at else "Check")
+        info = c.info if c.info and c.info.url == url else None
+        if info:                                      # YouTube: what the quick look found
+            c.head.setText(info.pl_title or info.title or c.head.text())
+            if info.pl_title:
+                n = info.count
+                c.meta_lb.setText(" \u00b7 ".join(x for x in (f"{n} videos" if n else "", info.uploader) if x))
+            else:
+                c.meta_lb.setText(" \u00b7 ".join(x for x in (info.uploader, fmt_dur(to_float(info.dur)),
+                                                              "Video" if c.mode != "audio" else "Audio only") if x))
+        first = (c.songs or [None])[0] if c.songs and c.songs_url == url else None
+        key = (url, getattr(first, "id", None) if first is not None else None, bool(info and info.id))
+        if c.cover_for != key:
+            c.cover_for = key
+            c.cover.set(None, svc)
+            thumb = f"https://i.ytimg.com/vi/{info.id}/hqdefault.jpg" if info and info.id and c.key == "yt" else ""
+            if first is not None or thumb:
+                def work(_):
+                    from PySide6.QtGui import QImage
+                    from .library import fetch_bytes
+                    cov = thumb or cover_url(first) or (first.cover or "")
+                    if not str(cov).startswith("http"):
+                        return None
+                    img = QImage.fromData(fetch_bytes(cov))
+                    if img.isNull():
+                        return None
+                    if img.width() > img.height() * 1.2:            # a video picture: the middle square
+                        side = img.height() * 3 // 4
+                        img = img.copy((img.width() - side) // 2, (img.height() - side) // 2, side, side)
+                    return img
+
+                def done(img, err, k=key):
+                    if img is not None and c.cover_for == k:
+                        c.cover.set(img, svc)
+                in_thread(work, done)
+
+    def probe_link(self, c):
+        """A YouTube (or other site's) link: a quick look for its title, channel and picture, for the header."""
+        url = c.url.text().strip()
+        if c.key != "yt" or not re.match(r"^https?://", url):
+            return
+        c.info = Obj(url=url)
+        if not hasattr(self, "probe_runner"):
+            self.probe_runner = Runner(self)
+        a = (["--no-warnings", "--color", "never", "--flat-playlist", "-I", "1", "--print",
+              "%(playlist_title|)s\t%(playlist_count|)s\t%(title|)s\t%(uploader,channel|)s\t%(duration|0)s\t%(id|)s"]
+             + self.cookie_args(c) + ["--", url])
+
+        def on_line(line, src, _):
+            p = line.split("\t")
+            if src == "out" and len(p) >= 6 and c.info and c.info.url == url:
+                for k, v in (("pl_title", p[0] if p[0] != "NA" else ""), ("count", p[1] if p[1] != "NA" else ""),
+                             ("title", p[2]), ("uploader", p[3] if p[3] != "NA" else ""), ("dur", p[4]), ("id", p[5])):
+                    setattr(c.info, k, v)
+
+        def on_exit(code, _):
+            if c.url.text().strip() == url and self.current_page == "yt":
+                self.update_header(c)
+        self.probe_runner.start(self.ytdlp, a, on_line, on_exit)
+
+    def source_chain(self, c):
+        from .options import SOURCE_NAMES
+        if c.key == "sc":
+            return {"slsk-locked": "SoundCloud (locked tracks: Soulseek \u2192 YouTube Music \u2192 YouTube)",
+                    "slsk-first": "Soulseek \u2192 SoundCloud \u2192 YouTube Music",
+                    "ytm-locked": "SoundCloud (locked tracks: YouTube Music \u2192 YouTube)",
+                    "none": "SoundCloud only"}.get(self.sc_mode(c), "SoundCloud")
+        if c.key == "yt":
+            return "YouTube"
+        stages = val(c.source, MATCH_SOURCES) or ["ytm", "yt"]
+        return " \u2192 ".join(SOURCE_NAMES.get(x, x) for x in stages)
+
+    def plan_text(self, c):
+        """One line: where from, what is skipped, where to."""
+        url = c.url.text().strip()
+        d = self.dest_of(c)
+        out = short_path(c.dir.text().strip() or downloads_dir())
+        has_list = bool(c.songs and c.songs_url == url)
+        name = safe_name(c.songs_name) if has_list and c.songs_name else ""
+        if c.key == "yt" and c.mode != "audio":
+            vq = c.vq.currentText().split("  (")[0]
+            return f"Video \u00b7 {vq} \u00b7 {c.cont.currentText().split('  (')[0]} \u00b7 to {out}"
+        parts = [self.source_chain(c)]
+        if c.skip and c.skip.isChecked() and d != "zip" or (d == "zip" and c.skip and c.skip.isChecked()):
+            have = sum(1 for t in c.songs if t.status in ("owned", "exists")) if has_list else 0
+            parts.append(f"skips the {have} you have" if have else "skips songs you have")
+        if d == "library":
+            if c.album_job or (has_list and len(c.songs) > 1 and all(t.in_album for t in c.songs)):
+                parts.append("into your Library (album)")
+            elif has_list and len(c.songs) > 1 and name:
+                parts.append(f"into your Library as the playlist {c.songs_name}")
+            else:
+                parts.append("into your Library")
+        else:
+            fmt = c.afmt.currentText().split("  (")[0] if c.afmt else ""
+            if fmt == "MP3" and c.aq:
+                fmt = "MP3 " + c.aq.currentText().split(" ")[0].replace("Best", "VBR")
+            have = " with the songs you have" if c.have_in.isChecked() and c.skip and c.skip.isChecked() else ""
+            if d == "zip":
+                parts.append(f"as {out}/{name or 'the playlist'}.zip{have} \u00b7 {fmt}")
+            else:
+                sub = f"/{name}" if name and c.folder and c.folder.isChecked() else ""
+                parts.append(f"to {out}{sub}{have} \u00b7 {fmt}")
+        return " \u00b7 ".join(parts)
+
+    def refresh_plan(self, c):
+        c.plan.setText(self.plan_text(c))
+        if c.check and c.songs and c.songs_url == c.url.text().strip():
+            n = sum(1 for t in c.songs if self.verdict(t) == "ready" and not t.hold)
+            c.go.setText(f"Download {n} ready" if n else "Download")
+        else:
+            c.go.setText("Download")
+
+    def open_options(self, c):
+        """Change...: where the songs go and every option for this kind of link."""
+        video = c.key == "yt" and c.mode != "audio"
+        c.where_box.setVisible(not video)
+        c.dest_btns["library"].setVisible(self.library_mode())
+        self.sync_dest(c)
+        c.dlg.exec()
+
+    def sync_dest(self, c):
+        d = self.dest_of(c)
+        for k, b in c.dest_btns.items():
+            b.setChecked(k == d)
+        video = c.key == "yt" and c.mode != "audio"
+        c.save_row.setVisible(d != "library" or video)
+        c.mf_row.setVisible(d == "library" and not video)
+        c.have_in.setVisible(d != "library" and not video and c.skip is not None and c.key != "yt")
+        for w in (c.folder, c.number):
+            if w is not None:
+                w.setVisible(d == "folder" or video)
+        c.reflow_checks()
+        if self.mf:
+            c.mf_path.setText(str(self.mf.root) + ("" if self.mf.available else "   - not there (drive not plugged in?)"))
+
+    def set_dest(self, c, k):
+        c.dest = k
+        self.sync_dest(c)
+        self.refresh_plan(c)
+
+    def options_changed(self, c):
+        self.refresh_plan(c)
+        self.update_header(c)
+        self.save_settings()
+
+    # ------------------------------------------------------------ Find: verdicts on the songs
+    LOOK_WORDS = ("live", "extended", "remix", "edit", "instrumental", "karaoke", "cover", "sped up", "slowed",
+                  "nightcore", "acoustic", "8d", "reverb", "mashup", "bootleg", "rework", "dub", "vip")
+
+    def suspicious(self, tr):
+        """Why a found song may be the wrong one ('' when it looks right)."""
+        st = tr.status
+        if st == "found-yt":
+            return f"Only on plain YouTube: \u201c{tr.match_title}\u201d - listen that it's the real song"
+        if st == "freedl":
+            return "SoundCloud only gives a preview-quality file - log in (Change... > Browser login) for the original"
+        if st == "done-check":
+            if tr.match_dur and to_float(tr.dur) and abs(to_float(tr.match_dur) - to_float(tr.dur)) > 20:
+                return (f"Downloaded - but it's {fmt_dur(to_float(tr.match_dur))} long, the original "
+                        f"{fmt_dur(to_float(tr.dur))}: listen that it's the right version")
+            return "Downloaded - its real quality looks doubtful (" + (tr.src_q or "") + ")"
+        if st == "done-fake":
+            return "Downloaded - a fake: a lower-quality file made bigger"
+        if st == "failed":
+            return "The download failed - try Other matches or Paste link"
+        if st in ("found", "found-slsk", "available", "original"):
+            want, got = to_float(tr.dur), to_float(tr.match_dur)
+            if want and got and abs(want - got) > max(15.0, want * 0.1):
+                diff = got - want
+                svc = {"sp": "Spotify's", "td": "TIDAL's", "sc": "SoundCloud's"}.get(tr.site or "", "the original's")
+                amount = f"{abs(diff) / 60:.0f} min" if abs(diff) >= 90 else f"{abs(diff):.0f} s"
+                return (f"Found \u201c{tr.match_title}\u201d - {fmt_dur(got)}, {amount} "
+                        f"{'longer' if diff > 0 else 'shorter'} than {svc}")
+            mt = (tr.match_title or "").lower()
+            ti = f"{tr.title or ''} {tr.album or ''}".lower()
+            for w in self.LOOK_WORDS:
+                if re.search(rf"\b{re.escape(w)}\b", mt) and not re.search(rf"\b{re.escape(w)}\b", ti):
+                    return f"Found \u201c{tr.match_title}\u201d - looks like a {w} version"
+        return ""
+
+    def verdict(self, tr):
+        st = tr.status
+        if st == "skip":
+            return "skip"
+        if st in ("owned", "exists"):
+            return "have"
+        if st in ("missing", "locked", "unavailable", "not-slsk"):
+            return "missing"
+        if st in ("checking", "downloading", "pending"):
+            return "pending"
+        if st == "done":
+            return "done"
+        if self.suspicious(tr):
+            return "look"
+        if st in ("found", "found-slsk", "manual", "available", "original"):
+            return "ready"
+        return "pending"
+
+    VERDICT_TEXT = {"ready": ("Ready", "Success"), "look": ("Needs a look", "Warn"), "missing": ("Not found", "Danger"),
+                    "have": ("You have it", "Sub"), "skip": ("Skipped", "Muted"), "done": ("Downloaded", "Success"),
+                    "pending": ("", "Sub")}
+
+    def refresh_counts(self, c):
+        if not c.songs or not c.tabs:
+            return
+        n = {}
+        for t in c.songs:
+            v = self.verdict(t)
+            n[v] = n.get(v, 0) + 1
+        names = {"all": ("All", len(c.songs)), "ready": ("Ready", n.get("ready", 0) + n.get("done", 0)),
+                 "look": ("Needs a look", n.get("look", 0)), "missing": ("Not found", n.get("missing", 0)),
+                 "have": ("You have", n.get("have", 0))}
+        for k, b in c.tabs.items():
+            text, k_n = names[k]
+            b.setText(f"{text} {k_n}" if k == "all" or k_n else text)
+        self.apply_view(c)
+        self.refresh_plan(c)
+        self.update_header(c)
+
+    def apply_view(self, c):
+        if not c.list or not c.songs:
+            return
+        want = c.view
+        for i, tr in enumerate(c.songs):
+            if i >= c.list.rowCount():
+                break
+            v = self.verdict(tr)
+            show = want == "all" or v == want or (want == "ready" and v == "done")
+            c.list.setRowHidden(i, not show)
+
+    # ------------------------------------------------------------ modes, Settings, Downloaded
+    def set_mode(self, mode):
+        """Settings: 'Keep a library' or 'Just download'."""
+        if mode == self.prefs.get("Mode", "library"):
+            return
+        self.prefs["Mode"] = mode
+        for c in self.ctxs.values():
+            c.dest = ""
+            self.sync_dest(c)
+            self.refresh_plan(c)
+        lv = self.libpage.listen
+        lv.where = ("albums", None) if mode == "library" else ("downloaded", None)
+        lv.build_side()
+        self.libpage.rescan(force=True)
+        self.find_home.refresh()
+        self.save_settings()
+
+    def set_download_as(self, what):
+        self.prefs["DownloadAs"] = what
+        for c in self.ctxs.values():
+            if c.dest in ("folder", "zip"):
+                c.dest = ""
+            self.refresh_plan(c)
+        self.find_home.refresh()
+        self.save_settings()
+
+    def choose_save_to(self):
+        start = self.prefs.get("SaveTo") or self.sp.dir.text() or downloads_dir()
+        d = QFileDialog.getExistingDirectory(self, "Where should downloads go?", start)
+        if not d:
+            return
+        self.prefs["SaveTo"] = str(Path(d))
+        for c in self.ctxs.values():
+            c.dir.setText(str(Path(d)))
+            self.refresh_plan(c)
+        self.settings_page.refresh()
+        self.find_home.refresh()
+        self.save_settings()
+
+    def show_settings(self):
+        self.show_page("settings")
+
+    def show_downloaded(self, hid=None):
+        self.show_page("lib")
+        lv = self.libpage.listen
+        lv.go("downloaded")
+        if hid:
+            lv.p_history.select(hid)
+
+    def get_again(self, e):
+        """Downloaded > Get new songs: the same link again, the same way (only what you don't have)."""
+        url = e.get("url") or ""
+        key = e.get("service") if e.get("service") in self.ctxs else (site_of(url.split()[0]) or "yt")
+        c = self.ctxs[key]
+        if self.page_is_taken_msg(c):
+            return
+        if c.skip:
+            c.skip.setChecked(True)
+        c.dest = e.get("dest") if e.get("dest") in ("library", "folder", "zip") else c.dest
+        if key == "yt" and e.get("dest") != "video" and c.mode != "audio":
+            self.set_yt_mode("audio")
+        c.url.setText(url)
+        c.songs, c.songs_url = None, ""
+        if c.list:
+            c.list.setRowCount(0)
+        self.show_page(key)
+        if key in ("sp", "td", "sc"):
+            c.auto_download = True
+            self.invoke_check(c)
+        else:
+            self.invoke_download(c)
+
+    def add_music_folder(self):
+        d = QFileDialog.getExistingDirectory(self, "Add a folder with your music (it is only read)", str(Path.home()))
+        if not d:
+            return
+        fs = list(self.prefs.get("LibraryFolders") or [])
+        if str(Path(d)) not in fs:
+            fs.append(str(Path(d)))
+        self.prefs["LibraryFolders"] = fs
+        self.libpage.listen.build_side()
+        self.libpage.rescan(force=True)
+        self.save_settings()
+
+    def toggle_downloads(self, on=None):
+        on = self.b_downloads.isChecked() if on is None else on
+        self.prefs["ShowDownloads"] = bool(on)
+        self.b_downloads.setChecked(bool(on))
+        self.dl_panel.setVisible(bool(on))
+        self.dl_panel.refresh()
+
+    def paste_anywhere(self):
+        """Cmd+V / Ctrl+V outside a text field: a copied link goes straight to Find."""
+        fw = QApplication.focusWidget()
+        from PySide6.QtWidgets import QAbstractSpinBox, QLineEdit, QPlainTextEdit, QTextEdit
+        if isinstance(fw, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)):
+            fw.paste() if hasattr(fw, "paste") else None
+            return
+        clip = QApplication.clipboard().text().strip()
+        if extract_links(clip) or (clip and Path(clip.strip('"')).is_file()):
+            self.cmd_submit(clip)
 
     def ctxs_bar_pct(self):
         return self.job_ctx.bar.value() / 10 if self.job_ctx in self.ctxs.values() else 0
@@ -1596,9 +2384,10 @@ class MainWindow(QMainWindow):
                     c.items.setFocus()
                     return None
                 a += ["-I", items]
-            if c.number.isChecked() and not self.is_music_job(c):
+            zipped = self.dest_of(c) == "zip"
+            if (c.number.isChecked() or zipped) and not self.is_music_job(c):
                 tpl = "%(playlist_index&{} - |)s" + tpl
-            if c.folder.isChecked() and not self.is_music_job(c):
+            if c.folder.isChecked() and not self.is_music_job(c) and not zipped:
                 tpl = "%(playlist_title,playlist|.)s/" + tpl
         if c.key == "yt":
             try:
@@ -1617,7 +2406,7 @@ class MainWindow(QMainWindow):
                 a.append("--embed-chapters")
             if c.sponsor.isChecked():
                 a += ["--sponsorblock-remove", "sponsor"]
-        if c.skip.isChecked():
+        if c.skip.isChecked() and self.dest_of(c) != "zip":
             done_list = self.mf.data / f"downloaded-{c.key}.txt" if self.is_music_job(c) else Path(d) / "downloaded.txt"
             a += ["--download-archive", str(done_list)]
         a += self.cookie_args(c) + self.source_print_args() + self.tls_args()
@@ -1678,15 +2467,24 @@ class MainWindow(QMainWindow):
         if self.move_to_right_tab(c, url):
             return
         music = self.is_music_job(c)
+        dest = self.dest_of(c)
         if music and not self.music_folder_ready(c):
             return
-        d = str(self.mf.new_incoming()) if music else self.safe_dir(c.dir.text())
+        out_dir = self.safe_dir(c.dir.text())
+        if music:
+            d = str(self.mf.new_incoming())
+        elif dest == "zip":                 # put together in a hidden folder next to where the zip goes
+            d = str(Path(out_dir) / f".udd-zip-{uuid.uuid4().hex[:8]}")
+            Path(d).mkdir(parents=True, exist_ok=True)
+        else:
+            d = out_dir
         c.log.clear()
         set_progress(c.bar, 0)
         self.cancelled = False
         self.start_run_log()
         self.run = Obj(ctx=c, name="", url=url, dir=d, total=0, fails={}, item="", sub=c.folder.isChecked(),
-                       is_audio=(c.key != "yt" or c.mode == "audio"), files=[], archive=music,
+                       is_audio=(c.key != "yt" or c.mode == "audio"), files=[], archive=music, dest=dest,
+                       out_dir=out_dir, have_in=c.have_in.isChecked(),
                        cut=c.key == "yt" and bool(c.cut_from.text().strip() or c.cut_to.text().strip()),
                        upgrade=url == getattr(self, "upgrade_url", None), started=time.time())
         if c.key in ("sp", "td") or (c.key == "sc" and c.songs and c.songs_url == url):
@@ -1716,7 +2514,7 @@ class MainWindow(QMainWindow):
             return
         if self.move_to_right_tab(c, url):
             return
-        args = self.ytdlp_args(c, url, str(TEMP_DIR) if self.is_music_job(c) else self.safe_dir(c.dir.text()))
+        args = self.ytdlp_args(c, url, str(TEMP_DIR) if self.dest_of(c) != "folder" else self.safe_dir(c.dir.text()))
         if args is None:
             return
         extra = ["--simulate", "--print", "%(playlist_index|)s\t%(title)s\t%(acodec|)s\t%(abr|0)s\t%(height|)s\t%(vcodec|)s\t%(format_id|)s"]
@@ -1773,6 +2571,11 @@ class MainWindow(QMainWindow):
         m = re.match(r"^\[ExtractAudio\] (?:Destination: (.+)|Not converting audio (.+?); file is already)", line)
         if m and r.files is not None:
             r.files.append(m.group(1) or m.group(2))
+        if not r.is_audio:
+            m = re.match(r'^\[Merger\] Merging formats into "(.+)"$', line) or \
+                re.match(r"^\[download\] (.+) has already been downloaded$", line)
+            if m:
+                r.vfiles = (r.vfiles or []) + [m.group(1)]
         m = re.match(r"^\[download\]\s+(\d+(?:\.\d+)?)%(.*)$", line)
         if m:
             set_progress(c.bar, float(m.group(1)))
@@ -1836,6 +2639,16 @@ class MainWindow(QMainWindow):
             entries = [Obj(path=f) for f in dict.fromkeys(r.files or [])]
             self.file_run(c, entries, lambda: self.complete_ytdlp(code))
             return
+        drm_left = [k for k, v in r.fails.items() if re.match(r"^\d+$", k) and "DRM" in v]
+        fallback = not self.cancelled and c.key == "sc" and bool(drm_left) and self.sc_mode(c) != "none"
+        if r.dest == "zip" and not r.packed and not fallback:
+            r.packed = True
+            if self.cancelled:
+                import shutil
+                shutil.rmtree(r.dir, ignore_errors=True)
+            else:
+                self.pack_run(c, None, lambda: self.complete_ytdlp(code))
+                return
         count = f"{max(0, r.total - n_fail)} of {r.total} downloaded" if r.total > 0 else ""
         if self.cancelled:
             set_status(c.status, "Cancelled", "warn")
@@ -1861,6 +2674,7 @@ class MainWindow(QMainWindow):
         if not self.cancelled and c.key == "sc" and drm and self.sc_mode(c) != "none":
             self.start_sc_fallback(drm)
             return
+        self.record_history(c)
         self.set_busy(False)
         self.save_run_log(r.name, self.run_header("download"))
         self.log_saved(c.log)
@@ -2070,28 +2884,44 @@ class MainWindow(QMainWindow):
 
     def show_song_view(self, c, songs):
         c.stack.setCurrentWidget(c.list if songs else c.log)
-        if songs:
-            c.set_options_open(False)
-        set_kind(c.view_songs, "primary" if songs else "secondary")
-        set_kind(c.view_log, "secondary" if songs else "primary")
-        for b in (c.btn_search, c.btn_paste, c.btn_skip, c.tick_all, c.tick_none):
-            b.setVisible(songs)
+        c.actions_row.setVisible(songs)
+        c.view_log.blockSignals(True)
+        c.view_log.setChecked(not songs)
+        c.view_log.blockSignals(False)
 
     def update_song_row(self, tr):
         t = tr.table
         if t is None or tr.row is None:
             return
-        st = SONG_STATES.get(tr.status)
-        if tr.locked and tr.status in LOCKED_STATES:
-            st = LOCKED_STATES[tr.status]
-        st = st or (tr.status, "Text")
-        match = tr.match_title or ""
-        if tr.match_dur:
-            match = fmt_diff(tr.dur, tr.match_dur) + "  " + match
+        v = self.verdict(tr)
+        text, color = self.VERDICT_TEXT[v]
+        if v == "pending" or tr.status in ("checking", "downloading"):
+            st = SONG_STATES.get(tr.status) or (tr.status, "Sub")
+            text, color = st[0] if tr.status != "pending" else "", st[1]
+        if v == "look" and tr.hold:
+            text = "Needs a look"
+        why = self.suspicious(tr) if v == "look" else ""
+        if v == "missing":
+            why = ("Not on Soulseek" if tr.status == "not-slsk" else "Locked on SoundCloud" if tr.status == "locked"
+                   else "Not available" if tr.status == "unavailable" else "Not found") + \
+                " - try Other matches or Paste link"
+        elif v == "have":
+            why = "In your music: " + Path(tr.owned_path).name if tr.owned_path else \
+                ("Already in the folder" if tr.status == "exists" else "Already in your library")
+        elif not why:
+            match = tr.match_title or ""
+            if tr.match_dur and match and abs(to_float(tr.match_dur) - to_float(tr.dur)) >= 3:
+                match = fmt_diff(tr.dur, tr.match_dur) + "  " + match
+            why = match.strip()
         off = tr.status == "skip"
-        t.set_row(tr.row, [tr.num or "", song_name(tr), fmt_dur(tr.dur), st[0], tr.src_q or "", match.strip()],
-                  ["Muted", "Muted" if off else "Text", "Muted" if off else "Sub", st[1], "Text", "Sub"],
-                  checked=not off)
+        held = bool(tr.hold) and v == "look"
+        t.set_row(tr.row, [tr.num or "", song_name(tr), fmt_dur(tr.dur), text, tr.src_q or "", why],
+                  ["Muted", "Muted" if off else "Text", "Muted" if off else "Sub", color, "Text",
+                   "Warn" if v == "look" else "Danger" if v == "missing" else "Sub"],
+                  checked=not off and not held)
+        c = next((x for x in self.ctxs.values() if x.list is t), None)
+        if c is not None:
+            c.counts_timer.start()
 
     def show_songs(self, c):
         t = c.list
@@ -2102,6 +2932,7 @@ class MainWindow(QMainWindow):
             tr.table, tr.row = t, i
             self.update_song_row(tr)
         t.setUpdatesEnabled(True)
+        self.refresh_counts(c)
         if c is self.ctxs.get(self.current_page):
             self.update_badge()
 
@@ -2123,10 +2954,19 @@ class MainWindow(QMainWindow):
         if c.songs and c.songs_url == text.strip() and not c.unread:
             self.run.name = c.songs_name
             todo = [s for s in c.songs if s.status in ("found", "found-yt", "manual", "pending", "failed", "available",
-                                                      "original", "freedl", "found-slsk", "not-slsk")]
+                                                      "original", "freedl", "found-slsk", "not-slsk") and not s.hold]
+            held = sum(1 for s in c.songs if s.hold and s.status != "skip")
+            if held:
+                c.log.add(f"> {held} song(s) that need a look are left out - tick them (or pick Other matches) to "
+                          "download them too", "Warn")
             if not todo:
                 self.set_busy(False)
                 self.file_log = None
+                if held:
+                    set_status(c.status, "Only songs that need a look are left - listen, then tick the right ones "
+                                         "(or use Other matches)", "warn")
+                    c.set_view("look")
+                    return
                 miss = sum(1 for s in c.songs if s.status in ("missing", "locked", "unavailable"))
                 if miss:
                     self.show_song_view(c, True)
@@ -2189,6 +3029,10 @@ class MainWindow(QMainWindow):
     def start_matching(self, c, tracks, stages, number):
         if self.run.archive:
             number = False           # the archive sorts by album; a playlist keeps its own order in the Library
+        elif self.run.dest == "zip":
+            number = len(tracks) > 1 or bool(c.songs and len(c.songs) > 1)
+        elif self.run.dest == "folder" and tracks and all(t.in_album for t in tracks):
+            number = True                # an album in a folder: 01, 02... in album order
         self.mt = Obj(ctx=c, queue=deque(tracks), total=len(tracks), index=0, ok=0, skipped=0, missing=[], failed=[], files=[],
                       stages=stages, number=number, pad=self.get_pad(tracks), cur=None, tracks=list(tracks),
                       archive=self.run.archive)
@@ -2782,7 +3626,7 @@ class MainWindow(QMainWindow):
         name = song_name(tr)
         if m.number and tr.num:
             name = f"{int(tr.num):0{m.pad}d} - " + name
-        sub = safe_name(tr.folder) if m.ctx.folder.isChecked() and tr.folder else ""
+        sub = safe_name(tr.folder) if m.ctx.folder.isChecked() and tr.folder and self.run.dest != "zip" else ""
         return Obj(name=safe_name(name), sub=sub)
 
     def match_exists(self, m, tr):
@@ -2793,28 +3637,40 @@ class MainWindow(QMainWindow):
         return any(Path(f"{base}.{x}").exists() for x in exts)
 
     def match_owned(self, tr):
-        """Where the song already is in the Library (same artist + title) - the music folder's copy first -
-        going by the Library's last scan. None when you don't have it."""
+        """Where the song already is in the Library (same artist + title, cleaned: no 'feat.', '(Official Video)',
+        '- 2008 Remaster', accents...; and about the same length) - the music folder's copy first - going by the
+        Library's last scan. None when you don't have it."""
+        from .library import first_artist, norm_key
         if self._owned is None:
-            from .library import Library, norm_key
+            from .library import Library
             self._owned = {}
             arch = str(self.mf.archive)
             try:
-                for t in Library().tracks.values():
-                    k = norm_key(t)
-                    if k and (k not in self._owned or t["path"].startswith(arch)):
-                        self._owned[k] = t["path"]
+                tracks = list(Library().tracks.values())
             except Exception:  # noqa: BLE001 - no library yet
-                self._owned = {}
+                tracks = []
+            folders = [str(Path(f)) for f in self.libpage.folders()] if hasattr(self, "libpage") else []
+            for t in tracks:
+                if folders and not any(t["path"].startswith(f) for f in folders):
+                    continue                     # a folder you took out of the Library
+                for a in dict.fromkeys((t.get("artist") or "", first_artist(t.get("artist")))):
+                    k = norm_key({"artist": a, "title": t.get("title"), "path": t["path"]})
+                    if k:
+                        self._owned.setdefault(k, []).append(t)
+            for ts in self._owned.values():
+                ts.sort(key=lambda t: not t["path"].startswith(arch))
         if not self._owned or not tr.title:
             return None
-        from .library import norm_key
-        main = soulseek.first_artists(tr.artist)
-        for a in dict.fromkeys(x for x in (tr.artist or "", main) if x):
-            p = self._owned.get(norm_key({"artist": a, "title": tr.title, "path": ""}))
-            if p and Path(p).exists():
-                tr.owned_path = p
-                return p
+        want = to_float(tr.dur)
+        for a in dict.fromkeys(x for x in (tr.artist or "", soulseek.first_artists(tr.artist), first_artist(tr.artist))
+                               if x):
+            for t in self._owned.get(norm_key({"artist": a, "title": tr.title, "path": ""}), []):
+                got = float(t.get("length") or 0)
+                if want and got and abs(want - got) > max(20.0, want * 0.12):
+                    continue                     # same name, other version (an edit vs the album version...)
+                if Path(t["path"]).exists():
+                    tr.owned_path = t["path"]
+                    return t["path"]
         return None
 
     def find_song_file(self, tr):
@@ -3077,9 +3933,34 @@ class MainWindow(QMainWindow):
             return "select the missing songs in the list, use Search... or Paste link..., then press Download again"
         return "see the Log for what went wrong"
 
+    def verify_lengths(self, m):
+        """After the download every file is checked again: is it really about as long as the song should be? (The
+        real quality is checked as files come in.) A file that is off is marked 'check it'."""
+        from .library import read_track
+        c = m.ctx
+        odd = 0
+        for tr in m.tracks:
+            want = to_float(tr.dur)
+            if tr.status != "done" or want <= 0:
+                continue
+            f = self.find_song_file(tr)
+            t = read_track(f) if f else None
+            got = float((t or {}).get("length") or 0)
+            if got and abs(got - want) > max(20.0, want * 0.12):
+                tr.status, tr.match_dur = "done-check", got
+                tr.src_q = (tr.src_q or "") + f" \u00b7 {fmt_dur(got)} long"
+                odd += 1
+                c.log.add(f"    check it: {song_name(tr)} is {fmt_dur(got)} long, the original {fmt_dur(want)}", "Warn")
+                self.update_song_row(tr)
+        if odd:
+            c.log.add(f"> {odd} downloaded song(s) have another length than the original - marked 'check it'", "Warn")
+
     def complete_matching(self):
         m = self.mt
         c = m.ctx
+        if not m.verified and not self.cancelled:
+            m.verified = True
+            self.verify_lengths(m)
         if self.needs_aiff(c) and not m.aiff_done and not self.cancelled and m.files:
             m.aiff_done = True
             self.post_aiff(c, m.files, self.complete_matching)
@@ -3094,6 +3975,14 @@ class MainWindow(QMainWindow):
                         entries.append(Obj(path=f, tr=tr, fake=tr.status == "done-fake"))
             self.file_run(c, entries, self.complete_matching, m)
             return
+        if self.run.dest in ("zip", "folder") and not m.archive and not m.packed:
+            m.packed = True
+            if self.cancelled and self.run.dest == "zip":
+                import shutil
+                shutil.rmtree(self.run.dir, ignore_errors=True)
+            else:
+                self.pack_run(c, m, self.complete_matching)
+                return
         self.set_busy(False)
         if self.cancelled:
             set_status(c.status, f"Cancelled ({m.ok} downloaded)", "warn")
@@ -3128,6 +4017,9 @@ class MainWindow(QMainWindow):
                                  "minute to get them. " + c.status.text(), "warn")
             set_progress(c.bar, 100, "warn")
         c.log.add(f"--- {c.status.text()} ---", status_color(c.status))
+        if c.fill_pid and (self.run.url or "").startswith("playlist:"):
+            self.fill_playlist(c)
+        self.record_history(c, m)
         self.save_run_log(self.run.name, self.run_header("download"))
         self.log_saved(c.log)
         self.notify_done(c)
@@ -3162,12 +4054,13 @@ class MainWindow(QMainWindow):
         if self.move_to_right_tab(c, url):
             return
         music = self.is_music_job(c)
-        d = str(self.mf.data / "Incoming" / "check") if music else self.safe_dir(c.dir.text())
+        d = str(self.mf.data / "Incoming" / "check") if music else \
+            (str(TEMP_DIR) if self.dest_of(c) == "zip" else self.safe_dir(c.dir.text()))
         self.cancelled = False
         self._owned = None
         self.file_log = None
         self.run = Obj(ctx=c, name="", url=url, dir=d, total=0, fails={}, item="", sub=c.folder.isChecked(),
-                       archive=music, upgrade=url == getattr(self, "upgrade_url", None))
+                       archive=music, dest=self.dest_of(c), upgrade=url == getattr(self, "upgrade_url", None))
         c.log.clear()
         set_progress(c.bar, 0)
         self.set_busy(True)
@@ -3189,7 +4082,7 @@ class MainWindow(QMainWindow):
                 self.start_slsk_check(c, list(stages[1:]))
             else:
                 self.start_check_queue(c, stages)
-        if c.songs and c.songs_url == url and url.startswith(("album:", "search:")):
+        if c.songs and c.songs_url == url and url.startswith(("album:", "search:", "playlist:")):
             then(True)
             return
         self.import_songs(c, then)
@@ -3459,6 +4352,12 @@ class MainWindow(QMainWindow):
         k = self.chk
         c = k.ctx
         self.set_busy(False)
+        if not self.cancelled:
+            c.checked_at = time.time()
+            for tr in c.songs or []:
+                tr.hold = self.verdict(tr) == "look" and tr.status in ("found-yt", "found", "found-slsk", "available",
+                                                                        "original", "freedl")
+                self.update_song_row(tr)
         n = {}
         for tr in c.songs:
             n[tr.status] = n.get(tr.status, 0) + 1
@@ -3520,12 +4419,17 @@ class MainWindow(QMainWindow):
                       "More in Guide > VPN.", "Warn")
         if c.unread:
             text = f"{c.unread} song(s) COULD NOT BE READ - press Check again in a minute. " + text
-        if open_n or c.unread:
+        looks = sum(1 for tr in c.songs if tr.hold)
+        if looks:
+            text += f" \u00b7 {looks} need a look"
+            fix = " - listen to those, tick the right ones or pick Other matches"
+        if open_n or c.unread or looks:
             set_status(c.status, text + fix, "warn")
             set_progress(c.bar, 100, "warn")
         else:
             set_status(c.status, text + " - press Download", "success")
             set_progress(c.bar, 100, "success")
+        self.refresh_counts(c)
         c.log.add(f"--- {c.status.text()} ---", status_color(c.status))
         if c.auto_download:
             c.auto_download = False
@@ -3541,20 +4445,23 @@ class MainWindow(QMainWindow):
 
     def set_song_link(self, tr, url, title, dur):
         tr.url, tr.url_source, tr.match_title, tr.match_dur, tr.src_q = url, "manual", title, dur, ""
-        tr.status = "manual"
+        tr.status, tr.hold = "manual", False
         self.update_song_row(tr)
 
     def song_tick(self, c, rows, on):
-        """Tick = download this song, untick = leave it out. rows=None means every song."""
+        """Tick = download this song (a song that needs a look: 'yes, this one is fine'), untick = leave it out.
+        rows=None means every song."""
         songs = c.songs or []
         targets = songs if rows is None else [songs[r] for r in rows if r < len(songs)]
         for tr in targets:
-            if on and tr.status == "skip":
+            if on and tr.hold:
+                tr.hold = False
+            elif on and tr.status == "skip":
                 tr.status = tr.prev_status or "pending"
             elif not on and tr.status != "skip":
                 tr.prev_status, tr.status = tr.status, "skip"
             self.update_song_row(tr)
-        n = sum(1 for t in songs if t.status != "skip")
+        n = sum(1 for t in songs if t.status != "skip" and not t.hold)
         set_status(c.status, f"{n} of {len(songs)} songs ticked for download", "muted")
 
     def song_skip(self, c):
@@ -3563,6 +4470,7 @@ class MainWindow(QMainWindow):
                 tr.status = tr.prev_status or "pending"
             else:
                 tr.prev_status, tr.status = tr.status, "skip"
+            tr.hold = False
             self.update_song_row(tr)
 
     def song_open(self, c):
@@ -3768,7 +4676,7 @@ class MainWindow(QMainWindow):
                                                    if c.dir.text().strip() and Path(c.dir.text().strip()).is_dir()})
         if s.get("yt.Mode") in ("video", "audio"):
             self.yt.mode = s["yt.Mode"]
-        if s.get("Page") in self.pages:
+        if s.get("Page") in self.pages and s.get("Page") != "search":
             self.start_page = s["Page"]
         if s.get("Geometry"):
             self.restoreGeometry(QByteArray.fromBase64(s["Geometry"].encode()))
@@ -3809,13 +4717,21 @@ class MainWindow(QMainWindow):
         d = Welcome(self, others)
         d.exec()
         self.prefs["Welcomed"] = __version__
-        if str(d.root) != str(self.mf.root):
-            self.prefs["MusicRoot"] = str(d.root)
-            self.set_music_root(str(d.root))
-        try:
-            self.mf.ensure()
-        except OSError:
-            pass
+        if d.mode == "download":
+            self.prefs["SaveTo"] = str(d.save_to)
+            for c in self.ctxs.values():
+                c.dir.setText(str(d.save_to))
+            self.prefs["DownloadAs"] = "zip" if d.as_zip else "folder"
+            self.prefs["LibraryFolders"] = list(d.folders)
+            self.set_mode("download")
+        else:
+            if str(d.root) != str(self.mf.root):
+                self.prefs["MusicRoot"] = str(d.root)
+                self.set_music_root(str(d.root))
+            try:
+                self.mf.ensure()
+            except OSError:
+                pass
         self.save_settings()
         if d.look != theme_name():
             self.set_theme(d.look)           # restarts the app in that look

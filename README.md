@@ -19,7 +19,8 @@ when that happens. Two ways to get all songs:
 
 * In the Spotify desktop app, open the playlist, click a song, press Ctrl+A then Ctrl+C (Mac: Cmd+A, Cmd+C),
   and click **Paste** in the app. Every song link is read (about 8 seconds per 100 songs).
-* Export the playlist at exportify.net (log in with Spotify), then click **Open file...** or drop the file on the page.
+* Export the playlist at exportify.net (log in with Spotify), then **Recent > Open a playlist file...** or drop the
+  file on the bar.
   CSV exports from TuneMyMusic and Soundiiz work too, for any service, as do text files with one link or
   "Artist - Title" per line.
 
@@ -54,22 +55,60 @@ Logs are stored in the same `yt-dlp-gui` folder, and settings in `%APPDATA%\yt-d
 * While a Library track is loaded, a small player with the track's cover art sits under the visualizer: pause,
   skip and scrub from any page; click the cover or title for the Now Playing screen. Timeline and volume bars jump
   to wherever you click.
-* One **Download** page: paste or drop anything in the bar at the top and the options change to fit that link (the
-  line under the bar says what's loaded: "SoundCloud set - Night Drive - 24 songs"). No tabs: a job running on
-  another link shows as a small chip there instead. **Recent** has the last 15 links and albums. Typing a name
-  instead of a link searches (see *Search by name*). A long download that finishes while you're in another app
-  bounces the Dock icon / flashes the taskbar and shows a notification.
+* The sidebar: **Find**, the **Library** (Downloaded, Artists, Albums, Songs) - or in *Just download* mode your
+  latest downloads and **Your music** folders - your **Playlists**, and Convert, Settings and the Guide at the bottom.
+* The bar at the top is on every page (not Settings / Guide): paste or drop any link, or type a name to search.
+  Cmd+V / Ctrl+V anywhere outside a text field pastes a copied link straight into Find. **Recent** has the last 15
+  links, albums and searches (and *Open a playlist file...*). **Downloads** shows / hides the list next to Find: what
+  runs, what waits, the last downloads. A long download that finishes while you're in another app bounces the Dock
+  icon / flashes the taskbar and shows a notification.
 * The boot intro can be turned off in the music menu. A click or any key skips it.
 * **Background music:** one track per look in `ytdlp_gui/assets/music/` (`space.mp3`, `y2k.mp3`), built into the app.
   Users can mute it, change the volume, or pick their own track for each look from the music button.
-* **Welcome screen** on the first start (and once after updating to 3.3): pick the look, where the music folder
-  goes, and a pointer to the Guide.
+* **Welcome screen** on the first start: pick the look, **Keep a library** (the music folder) or **Just download** (a
+  folder or a zip per playlist, plus the folders with the music you already have), and a pointer to the Guide.
 * Fonts: Orbitron, Varela Round, Silkscreen and JetBrains Mono (SIL Open Font License, see `ytdlp_gui/assets/fonts`).
+
+## Find: a pasted link, checked while you look
+
+* A link opens its page in Find: a header (cover, what it is, its name, how many songs), **one line saying what will
+  happen** ("Soulseek → YouTube Music → YouTube · skips the 4 you have · into your Library as the playlist Sunday
+  Warehouse"), **Change...** and **Download N ready**.
+* A Spotify / TIDAL / SoundCloud playlist is **checked by itself** as soon as it's pasted. Every song gets a verdict:
+  **Ready**, **Needs a look** (much longer / shorter than the original - an extended mix for a radio edit - or
+  'live', 'remix', 'sped up'... in the match's name, or only on plain YouTube), **Not found** or **You have it**. Tabs
+  show one kind at a time. Songs that need a look are **left out** until you tick them (after **Listen**), or pick
+  another with **Other matches...** / **Paste link...**. Under the list: what is off with the selected song.
+* **Change...** opens the options for this kind of link: **where the songs go** (Library, a folder or a zip),
+  *Find the songs on* (the whole chain: Soulseek → YouTube Music → YouTube), format, logins, the rest. Saved for the
+  next links of that kind.
+* YouTube: **Video / Audio** next to Change..., a quick look fills in the title, channel and picture, and **Only a part**
+  sits on the page.
+
+## Keep a library, or just download
+
+Settings (and the welcome screen) has the choice; **Change...** picks Library / folder / zip for one download.
+
+* **Keep a library** - the music folder below: one best copy per song, playlists in the Library.
+* **Just download** - files go to *Save to* (one folder per playlist / album, albums numbered), or **a zip per
+  playlist**: numbered `01 - Artist - Title` in list order, a `.m3u8` playlist file inside, put together in a hidden
+  folder next to it and zipped at the end. **Put songs I already have in it too** copies those in from your music
+  (not downloaded again), so the folder / zip is the whole playlist. **Your music** folders are only read: downloads
+  skip what's in them and the player plays them.
+
+## Downloaded
+
+Library > **Downloaded** (in *Just download*: the sidebar's Downloaded section) has one row per download - a link, an
+album, a search, an upgrade - newest first: where it went (Library playlist / album, folder, zip, video folder), what
+happened (new, upgraded, you had it, copied in, skipped, not found, check it) and **What happened** for each song
+(e.g. "Upgraded: MP3 320k → FLAC 16-bit 44.1k"). **Get new songs** runs the link again the same way, **Show in
+Finder / Explorer** for folders and zips, **Add to Library** copies a downloaded folder into the music folder. Kept in
+`downloaded.json` in the settings folder (the last 400).
 
 ## Music folder
 
 Songs go into one folder (default `~/Music/Ultimate DJ`; an external drive is fine - when it isn't plugged in the
-app says so instead of saving elsewhere). **Music to > Change...** on the Download page moves it.
+app says so instead of saving elsewhere). **Settings > Music folder ▾** moves it.
 
 * **Archive/** - `Artist / Album / 01 Title.ext`, **one master per song**: the best quality you have. A download of
   a song you already have at least as good is dropped; a better one replaces the old file (to the Trash).
@@ -81,7 +120,7 @@ app says so instead of saving elsewhere). **Music to > Change...** on the Downlo
 * **App data/** - which DJ copy belongs to which master, a copy of the playlists (paths stored relative to the music
   folder, so they survive a move to another drive or computer) and the per-run download folders.
 
-**Library > Music folder** (top right): open / move it, **Copy in music from other folders** (the best copy of each
+**Settings > Music folder ▾**: open / move it, **Copy in music from other folders** (the best copy of each
 song is copied in; the originals stay and count as the DJ copies rekordbox already uses; shows the space it needs
 first), **Clean up the old folders** (afterwards: originals to the Trash), **Upgrade low-quality songs** (everything
 under 256 kbps looked up on Soulseek; a better file replaces the master, the DJ copy stays) and **Find duplicates**.
@@ -89,12 +128,17 @@ The Library always shows the archive (never the DJ copies), plus any other folde
 
 ## Playlists, rekordbox and rbxport
 
-* A downloaded **playlist** (Spotify / TIDAL playlist, SoundCloud set, YouTube playlist) becomes a playlist in
-  Library > Listening with the same name and order. Songs you already had are in it; songs that weren't found show
-  greyed out. **Update** on the playlist reads the link again, downloads only what's new (songs you have are skipped)
-  and tries the missing ones again. Albums and search results don't make playlists (they're in Albums anyway).
-* The playlist's **...** menu: **Send to rbxport**, **Export to rekordbox (XML)** (with the DJ copies), **Export as
-  folder** (the songs copied into one folder in playlist order, optionally MP3 320, with an M3U inside) and **Export
+* A downloaded **playlist** (Spotify / TIDAL playlist, SoundCloud set, YouTube playlist) becomes a playlist under
+  *Playlists* with the same name and order. Songs you already had are in it; songs that weren't found show as *Not
+  downloaded*. **Get new songs** reads the link again, downloads only what's new (songs you have are skipped) and
+  tries the missing ones again. Albums and search results don't make playlists (they're in Albums anyway).
+* **Build playlists in here**: a playlist can hold songs you don't have yet (`missing:Artist - Title`) - type a name
+  or paste a link in **Add a song** (looked up in the catalog; nothing is downloaded), or **+ Playlist** on a search
+  result. **Get the N missing songs** checks and downloads them (Library, or in *Just download* a folder named after
+  the playlist) and puts them in their places. Columns: #, title, artist, **BPM**, **Key** (from the tags), time,
+  **File** (FLAC / MP3 320 / Not downloaded); a filter field.
+* **Send to USB ▾**: **Send to rbxport**, **Export to rekordbox (XML)** (with the DJ copies), **Copy to a folder or USB
+  stick** (the songs copied into one folder in playlist order, optionally MP3 320, with an M3U inside) and **Export
   as M3U**.
 * **Send to rbxport**: [rbxport](https://rbxport.com) (open source, GPL) analyses songs and writes Pioneer USB sticks
   without rekordbox. It's a separate app; the app installs it with one click from rbxport's own download server.
@@ -106,10 +150,12 @@ The Library always shows the archive (never the DJ copies), plus any other folde
 
 ## Search by name
 
-Type an artist, song or album in the bar instead of a link: songs and albums come from Deezer's public catalog
-(iTunes as a fallback), with real tags, track numbers, ISRC and covers. The chosen songs become a list on the
-Spotify page and are found on Soulseek / YouTube Music as set under *Find the songs on*. **Download the album** asks
-sockseek for **one whole album folder** first (a CSV album row: the same rip and quality for every song), matches its
+Type an artist, song or album in the bar instead of a link: the results show in Find. **Online**: songs and albums
+from Deezer's public catalog (iTunes as a fallback) with covers, real tags, track numbers and ISRC - **Get** a song
+(checked, then downloaded), **+ Playlist** (added without downloading), click an album for its tracklist (checked like
+a pasted link: the songs you have are marked, Download gets only the rest) or **Download** it straight away. **Your
+library**: the same words in your albums and songs. Songs are found on Soulseek / YouTube Music as set under *Find the
+songs on*. An album download asks sockseek for **one whole album folder** first (a CSV album row: the same rip and quality for every song), matches its
 files to the tracklist by title and length, and finds the gaps song by song. Spotify / TIDAL album links do the same.
 
 ## Guide (in the app)
@@ -119,13 +165,17 @@ source (YouTube, YouTube Premium, SoundCloud, Soulseek), the YouTube login and i
 and which settings to use. The small **?** buttons next to the YouTube login, *Find the songs on* and Soulseek
 settings open it at the right section.
 
-## Library: Tags & sorting and Listening
+## Library
 
-The switch at the top of the Library page has two views. **Tags & sorting** (opens first) is the tag editor: search,
-filters, tags and cover art written into the files, renaming, rekordbox export. **Listening** plays your music the way
-Apple Music / iTunes does:
+The Library plays your music the way Apple Music / iTunes does. **Get Info** (right-click songs, or Ctrl+I / Cmd+I)
+opens the tag editor next to the list - several songs selected = edit them together; title, artist, album, genre,
+year, track, comment and cover art (find online, an image, paste) are written into the files. Right-click > **Fix**:
+find cover art, fill in missing albums, check real quality, rename files from tags. **Songs** has a filter and
+**Show** (missing cover art / album / title, low quality, added in the last 7 days). Each song shows **once**: the
+same song in two folders shows the best copy (the music folder's first).
 
-* **Recently Added, Artists, Albums, Songs** and a search box (title, artist, album). Albums are grouped from the tags;
+* **Downloaded, Artists, Albums, Songs** in the sidebar; search is the bar at the top (*Your library* in the results),
+  and lists have their own filter field (Ctrl/Cmd+F). Albums are grouped from the tags;
   an album with many different artists becomes a "Various Artists" compilation, and "feat." guests don't split an
   artist. Songs without an album tag sit under "Unknown Album" - **Look up their albums** (or right-click on the
   Tags & sorting page -> **Fill in missing albums**) finds them in the iTunes / Deezer catalogs and writes the album,
@@ -133,13 +183,12 @@ Apple Music / iTunes does:
 * **Playlists**: New Playlist (type the name right away), drag songs or whole albums onto a playlist in the sidebar,
   drag to reorder inside it, Delete removes. Downloaded playlists appear by themselves (see above). Kept in
   `playlists.json` in the settings folder, with a copy in the music folder's App data.
-* The timeline in the player bar and on Now Playing is the song's **waveform** (the part played in color); click or
-  drag anywhere on it.
+* The timeline in the player bar and on Now Playing: click or drag anywhere on it.
 * **Up Next** (the list button, top right): Play Next / Add to Queue from any right-click menu, drag to reorder,
   double-click to jump. **Shuffle** and **Repeat** (off / all / one) are remembered.
 * **Now Playing**: click the cover in the player bar (or the sidebar mini player) for the big cover, the controls and
   the visualizer filling the page.
-* Space plays / pauses, Ctrl/Cmd+F searches. Songs can also be dragged out into rekordbox or Finder / Explorer.
+* Space plays / pauses, Ctrl/Cmd+F filters the list. Songs can also be dragged out into rekordbox or Finder / Explorer.
 
 Soulseek downloads keep the album tag from the file when the playlist doesn't know it (Spotify playlists don't), and
 when neither has one the album is looked up online.
@@ -153,10 +202,11 @@ each other.
 
 ## Soulseek (Spotify / TIDAL lists, playlist files, SoundCloud)
 
-Under **Find the songs on**, pick **Soulseek, then YouTube Music** or **Soulseek only**. On the SoundCloud page,
-**Find the songs on** decides how Soulseek is used: *locked tracks from Soulseek, then YouTube Music* (default:
-only Go+ / label tracks SoundCloud only previews), *Soulseek first* (every track; SoundCloud's own file when
-Soulseek doesn't have it), *locked tracks from YouTube Music* or *SoundCloud only*. The app then:
+Under **Change... > Find the songs on**, pick **Soulseek → YouTube Music → YouTube** or **Soulseek only**. For
+SoundCloud links, **Find the songs on** decides how Soulseek is used: *SoundCloud → locked tracks: Soulseek → YouTube
+Music → YouTube* (default: only Go+ / label tracks SoundCloud only previews), *Soulseek → SoundCloud → YouTube Music*
+(every track; SoundCloud's own file when Soulseek doesn't have it), *locked tracks: YouTube Music → YouTube* or
+*SoundCloud only*. The app then:
 
 * downloads [sockseek](https://github.com/fiso64/sockseek) once (about 45 MB, Tools & updates shows it) and makes a
   Soulseek account by itself the first time (a made-up name like "vinylbooth4821" and a random password - Soulseek
@@ -165,9 +215,9 @@ Soulseek doesn't have it), *locked tracks from YouTube Music* or *SoundCloud onl
 * looks up every song in one sockseek run by artist, title and length, preferring **FLAC first, then MP3 320**
   (or MP3 320 first / FLAC only / anything). Searches are spaced out the way Soulseek likes, so big lists take a while.
   Songs with no result get a second, harder try (looser search, longer wait).
-* **Check** searches Soulseek too, without downloading: each song shows what Soulseek has (e.g. "FLAC 16-bit",
-  the file and the user). With "Soulseek, then YouTube Music", the songs Soulseek doesn't have are then checked on
-  YouTube Music.
+* **The check** (when a playlist is pasted) searches Soulseek too, without downloading: each song shows what
+  Soulseek has (e.g. "FLAC 16-bit", the file and the user). With the whole chain, the songs Soulseek doesn't have are
+  then checked on YouTube Music, then YouTube.
 * A wrong Soulseek password stops the run right away, says so and opens the login box; the song list stays as it
   was, so just press the button again. ("INVALIDPASS" means the user name exists with another password - pick a
   new name to make a new account. If the app made the name itself, it just makes a new one.)
