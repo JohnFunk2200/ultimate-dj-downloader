@@ -690,6 +690,104 @@ class SeekSlider(QSlider):
         p.drawEllipse(QPointF(fx, cy), r, r)
 
 
+class WaveSeek(SeekSlider):
+    """The seek bar as the song's waveform: the part already played in color, the rest dim. Click or drag to
+    jump. Without a waveform yet (the song is still loading) it is the plain seek bar."""
+
+    def __init__(self, maximum=1000, height=44):
+        super().__init__(maximum)
+        self.peaks = None
+        self.wave_h = height
+        self._base_custom = self.custom
+        self._fixed_h = getattr(self, "_fixed_h", None)
+        self._cache = None                       # (size, peaks id) -> the two pixmaps (played / not played)
+
+    def set_peaks(self, peaks):
+        if not peaks and self.peaks is None:
+            return
+        self.peaks = list(peaks) if peaks else None
+        self._cache = None
+        self.custom = self._base_custom or bool(self.peaks)
+        if self.peaks:
+            self.setFixedHeight(self.wave_h)
+        else:
+            self.setMinimumHeight(0)
+            self.setMaximumHeight(16777215)
+            if self._fixed_h:
+                self.setFixedHeight(self._fixed_h)
+        self.update()
+
+    def setFixedHeight(self, h):
+        if not getattr(self, "peaks", None):
+            self._fixed_h = h
+        super().setFixedHeight(h)
+
+    def _value_at(self, x):
+        if not self.peaks:
+            return super()._value_at(x)
+        lo, hi = self.minimum(), self.maximum()
+        return lo + round(max(0.0, min(1.0, x / max(1, self.width()))) * (hi - lo))
+
+    def _layers(self):
+        from PySide6.QtGui import QLinearGradient, QPixmap
+        from .theme import qc, theme_name
+        dpr = self.devicePixelRatioF()
+        w, h = self.width(), self.height()
+        key = (w, h, dpr, id(self.peaks))
+        if self._cache and self._cache[0] == key:
+            return self._cache[1], self._cache[2]
+        bar, gap = 2.0, 1.0
+        n = max(1, int(w / (bar + gap)))
+        src = self.peaks
+        vals = [max(src[int(i * len(src) / n):max(int(i * len(src) / n) + 1, int((i + 1) * len(src) / n))])
+                for i in range(n)]
+        space = theme_name() == "space"
+        out = []
+        for played in (True, False):
+            pm = QPixmap(int(w * dpr), int(h * dpr))
+            pm.setDevicePixelRatio(dpr)
+            pm.fill(Qt.transparent)
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setPen(Qt.NoPen)
+            if played:
+                g = QLinearGradient(0, 0, w, 0)
+                stops = (("#7CE3F2", "#9C8CFF", "#FF9BE0") if space else
+                         (qc("Glow").name(), qc("Hot").name(), qc("Accent").name()))
+                for pos, col in zip((0, 0.55, 1), stops):
+                    g.setColorAt(pos, QColor(col))
+                p.setBrush(g)
+            else:
+                c = QColor(255, 255, 255, 46) if space else QColor(qc("Sub"))
+                if not space:
+                    c.setAlpha(80)
+                p.setBrush(c)
+            cy = h / 2
+            for i, v in enumerate(vals):
+                bh = max(2.0, v * (h - 4))
+                p.drawRoundedRect(QRectF(i * (bar + gap), cy - bh / 2, bar, bh), 1, 1)
+            p.end()
+            out.append(pm)
+        self._cache = (key, out[0], out[1])
+        return out[0], out[1]
+
+    def paintEvent(self, e):
+        if not self.peaks:
+            return super().paintEvent(e)
+        played, rest = self._layers()
+        p = QPainter(self)
+        w, h = self.width(), self.height()
+        span = self.maximum() - self.minimum()
+        fx = int(((self.value() - self.minimum()) / span if span else 0.0) * w) if self.isEnabled() else 0
+        p.drawPixmap(QRectF(fx, 0, w - fx, h), rest, QRectF(fx, 0, w - fx, h))
+        if fx > 0:
+            p.drawPixmap(QRectF(0, 0, fx, h), played, QRectF(0, 0, fx, h))
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(255, 255, 255, 230 if (self._hover or self.isSliderDown()) else 170))
+            p.drawRoundedRect(QRectF(fx - 1, 2, 2, h - 4), 1, 1)
+
+
 class Segmented(QWidget):
     """Two or more options in one rounded pill (like the switch at the top of Apple's apps). changed(index)."""
 

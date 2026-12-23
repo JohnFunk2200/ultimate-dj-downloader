@@ -118,6 +118,30 @@ def args(list_csv, out_dir, quality, port=0, extra=()) -> list:
     return a
 
 
+def write_album(path, artist, album, count) -> None:
+    """A one-row CSV that sockseek reads as an album job (no title = album): it downloads one whole folder with at
+    least `count` songs (the same rip, the same quality)."""
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["artist", "title", "album", "trackcount"])
+        w.writerow([first_artists(artist) or artist, "", album, f"{max(1, int(count))}+"])
+
+
+def album_args(list_csv, out_dir, quality, port=0) -> list:
+    """Like args(), but files keep the folder's own names (rows don't map to songs in an album job)."""
+    a = args(list_csv, out_dir, quality, port)
+    i = a.index("--name-format")
+    del a[i:i + 2]
+    return a
+
+
+def loose(s) -> str:
+    """For matching a file of an album folder to a song of the tracklist: lower case, no 'feat.', no '01 - '."""
+    s = re.sub(r"^\s*\d{1,3}\s*[-._)]?\s+", "", str(s or ""))
+    s = re.sub(r"\((feat|ft|with)[^)]*\)|\[(feat|ft)[^\]]*\]|\s(feat|ft)\.?\s.*$", "", s, flags=re.I)
+    return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+
+
 def is_login_error(text: str) -> bool:
     return bool(re.search(r"login failed|rejected login|INVALIDPASS|INVALIDUSERNAME|invalid (user|pass)", text or "", re.I))
 

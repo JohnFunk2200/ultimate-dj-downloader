@@ -58,10 +58,13 @@ def read_track(path):
     if f is None:
         return None
     d = {k: "" for k in FIELDS}
+    d["albumartist"] = ""
     has_cover = False
     try:
         tags = f.tags
         if isinstance(f, MP4):
+            if tags and "aART" in tags:
+                d["albumartist"] = _first(tags["aART"])
             m = {"title": "\xa9nam", "artist": "\xa9ART", "album": "\xa9alb", "genre": "\xa9gen", "year": "\xa9day",
                  "comment": "\xa9cmt"}
             for k, atom in m.items():
@@ -76,6 +79,8 @@ def read_track(path):
                            ("year", "TDRC"), ("track", "TRCK")):
                 if fid in t:
                     d[k] = _first(t[fid])
+            if "TPE2" in t:
+                d["albumartist"] = _first(t["TPE2"])
             comms = t.getall("COMM")
             if comms:
                 d["comment"] = _first(comms[0])
@@ -85,6 +90,10 @@ def read_track(path):
                            ("year", "date"), ("track", "tracknumber"), ("comment", "comment")):
                 if key in tags:
                     d[k] = _first(tags[key])
+            for key in ("albumartist", "album artist", "album_artist"):
+                if key in tags:
+                    d["albumartist"] = _first(tags[key])
+                    break
             has_cover = bool(getattr(f, "pictures", None)) or "metadata_block_picture" in tags
     except Exception:
         pass
@@ -256,20 +265,24 @@ class Library:
         except OSError:
             pass
 
-    def scan(self, folders, report=None, cancel=lambda: False):
-        """Finds audio files under the folders; reads tags only for new / changed files."""
+    def scan(self, folders, report=None, cancel=lambda: False, skip=()):
+        """Finds audio files under the folders; reads tags only for new / changed files. skip: folders left out
+        (the music folder's DJ copies and app data - they would show every song twice)."""
         found = []
+        skip = {os.path.normcase(os.path.abspath(str(x))) for x in skip}
         for root in folders:
             root = Path(root)
             if not root.is_dir():
                 continue
             for dirpath, dirnames, filenames in os.walk(root):
-                dirnames[:] = [d for d in dirnames if not d.startswith(".") and d.lower() not in SKIP_DIRS]
+                dirnames[:] = [d for d in dirnames if not d.startswith(".") and d.lower() not in SKIP_DIRS
+                               and os.path.normcase(os.path.abspath(os.path.join(dirpath, d))) not in skip]
                 for fn in filenames:
                     if Path(fn).suffix.lower() in AUDIO_EXTS:
                         found.append(os.path.join(dirpath, fn))
                 if len(found) > 60000 or cancel():
                     break
+        found = list(dict.fromkeys(found))      # a folder inside another one: each file once
         fresh = {}
         n = len(found)
         for i, path in enumerate(found, 1):
@@ -308,11 +321,21 @@ class Library:
 
 
 # ---------------------------------------------------------------- helpers: duplicates, quality, renaming
+_FEAT_PART = re.compile(r"\((feat|ft|with|featuring)\b[^)]*\)|\[(feat|ft|featuring)\b[^\]]*\]|\s\b(feat|ft|featuring)\b\.?\s.*$")
+_REMASTER = re.compile(r"\s[-–]\s*(\d{4}\s*)?(digital\s*)?remaster(ed)?.*$|\((\d{4} )?(digital )?remaster(ed)?[^)]*\)")
+
+
 def norm_key(t):
-    s = f"{t.get('artist', '')} - {t.get('title', '')}" if t.get("title") else Path(t["path"]).stem
-    s = s.lower()
-    s = re.sub(r"\((feat|ft|with)[^)]*\)|\[(feat|ft)[^\]]*\]|\b(feat|ft)\.? .*$", "", s)
-    s = re.sub(r"[-–]\s*(\d{4}\s*)?remaster(ed)?.*$|\((\d{4} )?remaster(ed)?[^)]*\)", "", s)
+    """'Artist - Title' in a form that matches the same song from another source: lower case, no 'feat. ...'
+    (in the artist or the title), no 'remastered'. Artist and title are cleaned separately, so 'A feat. B'
+    doesn't swallow the title."""
+    if t.get("title"):
+        artist = _FEAT_PART.sub("", str(t.get("artist") or "").lower())
+        title = _REMASTER.sub("", _FEAT_PART.sub("", str(t["title"]).lower()))
+        s = f"{artist} - {title}"
+    else:
+        s = Path(t["path"]).stem.lower()
+        s = _REMASTER.sub("", _FEAT_PART.sub("", s))
     return re.sub(r"[^a-z0-9]+", " ", s).strip()
 
 

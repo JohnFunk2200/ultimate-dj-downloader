@@ -8,6 +8,7 @@ mini player and the Tags & sorting page stay in step."""
 import hashlib
 import json
 import threading
+import time
 from collections import OrderedDict, deque
 from pathlib import Path
 
@@ -25,7 +26,7 @@ from .paths import CONFIG_DIR, DATA_DIR
 from .runner import _ensure_pump, in_thread, ui_call
 from .services import fmt_dur
 from .theme import C, light, qc, title_family, ui_family
-from .widgets import ElidedLabel, SeekSlider, button, card, combo, hbox, line_edit, media_icon
+from .widgets import ElidedLabel, SeekSlider, WaveSeek, button, card, combo, hbox, line_edit, media_icon
 
 MIME = "application/x-ultimate-dj-songs"
 PLAYLISTS_FILE = CONFIG_DIR / "playlists.json"
@@ -904,11 +905,14 @@ class PlaylistPage(QWidget):
         self.meta = styled(QLabel(), 13, "Sub")
         self.b_play = page.text_button("play", "Play", "primary")
         self.b_shuf = page.text_button("shuffle", "Shuffle")
+        self.b_update = page.text_button("repeat", "Update")
         self.b_more = page.icon_button("more", "More...")
         top = QHBoxLayout()
         top.setSpacing(22)
         top.addWidget(self.cover)
-        top.addLayout(header_block("Playlist", self.title, [self.meta], [self.b_play, self.b_shuf, self.b_more]), 1)
+        top.addLayout(header_block("Playlist", self.title, [self.meta],
+                                   [self.b_play, self.b_shuf, self.b_update, self.b_more]), 1)
+        self.b_update.clicked.connect(lambda: self.pid and page.win.update_playlist(self.pid))
         v.addLayout(top)
         self.table = SongTable(page, ["num", "title", "artist", "album", "time"], numbers="row", playlist=True)
         v.addWidget(self.table, 1)
@@ -931,13 +935,23 @@ class PlaylistPage(QWidget):
             return False
         self.pid = pid
         self.title.setText(pl["name"])
+        src = pl.get("source")
+        self.b_update.setVisible(bool(src))
+        if src:
+            where = {"sp": "Spotify", "td": "TIDAL", "sc": "SoundCloud", "yt": "YouTube"}.get(pl.get("service"), "the link")
+            self.b_update.setToolTip(f"Download the songs added on {where} since last time - and try the missing ones "
+                                     "again. Songs you have are skipped.\n" + src[:200])
         by = self.page.coll.by_path
-        rows = [by.get(p) or {"path": p, "title": Path(p).stem, "missing": True} for p in pl["paths"]]
+        rows = [by.get(p) or {"path": p, "title": p[8:] if p.startswith("missing:") else Path(p).stem, "missing": True}
+                for p in pl["paths"]]
         self.table.m.origin = pid
         self.table.set_rows(rows, pl["name"])
         found = [t for t in rows if not t.get("missing")]
         missing = len(rows) - len(found)
-        self.meta.setText(total_time(found) + (f"  ·  {missing} not found" if missing else ""))
+        meta = total_time(found) + (f"  ·  {missing} not found" if missing else "")
+        if pl.get("updated"):
+            meta += "  ·  downloaded " + time.strftime("%d %b %Y", time.localtime(pl["updated"]))
+        self.meta.setText(meta)
         self.empty.setVisible(not rows)
         seen, imgs = set(), []
         for t in found:
@@ -1473,7 +1487,7 @@ class PlayerBar(QFrame):
         for t in (self.t0, self.t1):
             t.setFixedWidth(t.fontMetrics().horizontalAdvance("-00:00") + 4)
         self.t1.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.seek = SeekSlider(1000)
+        self.seek = WaveSeek(1000, height=20)
         self.seek.setFixedHeight(14)
         mid.addWidget(self.title)
         mid.addWidget(self.sub)
@@ -1555,7 +1569,7 @@ class NowPlaying(QWidget):
         info.addWidget(self.artist)
         info.addWidget(self.album)
         info.addSpacing(18)
-        self.seek = SeekSlider(1000)
+        self.seek = WaveSeek(1000, height=56)
         self.t0, self.t1 = styled(QLabel("0:00"), 12, "Sub"), styled(QLabel("0:00"), 12, "Sub")
         self.t1.setAlignment(Qt.AlignRight)
         sk = QWidget()
@@ -1740,6 +1754,33 @@ class ListeningView(QWidget):
         self.player.vol.setValue(lib.vol.value())
         self.apply_prefs()
         self.sync_now()
+
+    def use_music_folder(self, mf):
+        """Playlist paths in the music folder are stored relative to it, with a copy in its App data."""
+        self.playlists.set_root(mf.root, mf.data / "playlists.json")
+        self.build_side()
+        if self.where[0] == "pl":
+            self.p_playlist.show_playlist(self.where[1])
+
+    def save_download_playlist(self, name, source, service, entries, full):
+        """A downloaded playlist / album / set: make it, or update the one from the same link. full = entries is
+        the whole list in order (else the new songs are added at the end). Returns (playlist, made)."""
+        pls = self.playlists
+        pl = pls.by_source(source)
+        made = pl is None
+        if made:
+            pl = pls.create(name, entries)
+            pl.update(source=source, service=service, updated=time.time())
+        else:
+            if full:
+                pl["paths"] = list(entries)
+            else:
+                pl["paths"] += [e for e in entries if e not in pl["paths"]]
+            pl["updated"] = time.time()
+        pls.save()
+        self.build_side()
+        self.playlist_changed(pl["id"])
+        return pl, made
 
     def apply_prefs(self):
         p = self.win.prefs
@@ -2007,7 +2048,12 @@ class ListeningView(QWidget):
         m.addAction("Shuffle", lambda: tracks and self.play_list(tracks, None, pl["name"], shuffle=True))
         m.addSeparator()
         m.addAction("Rename", lambda: self._rename(pid))
+        if pl.get("source"):
+            m.addAction("Update (get the new songs)", lambda: self.win.update_playlist(pid))
+        m.addSeparator()
+        m.addAction("Send to rbxport...", lambda: tracks and self.lib.send_to_rbxport(pl["name"], tracks, pid))
         m.addAction("Export to rekordbox (XML)...", lambda: self.export_rekordbox([pid]))
+        m.addAction("Export as folder...", lambda: tracks and self.lib.export_folder(pl["name"], tracks))
         m.addAction("Export as M3U...", lambda: self.export_m3u(pid))
         m.addSeparator()
         m.addAction("Delete Playlist", lambda: self._delete(pid))
@@ -2041,9 +2087,11 @@ class ListeningView(QWidget):
         default = self.win.prefs.get("RekordboxXml") or str(Path.home() / "Music" / "ultimate-dj-rekordbox.xml")
         path, _ = QFileDialog.getSaveFileName(self, "Save the rekordbox XML", default, "rekordbox XML (*.xml)")
         if path:
-            n = L.rekordbox_xml(pls, path)
-            self.win.prefs["RekordboxXml"] = path
-            QMessageBox.information(self, "Exported", f"Saved {n} track(s):\n{path}\n\n" + self.lib.rekordbox_steps())
+            def write(dj):
+                n = L.rekordbox_xml(dj, path)
+                self.win.prefs["RekordboxXml"] = path
+                QMessageBox.information(self, "Exported", f"Saved {n} track(s):\n{path}\n\n" + self.lib.rekordbox_steps())
+            self.lib.with_dj_copies(pls, write)
 
     def export_m3u(self, pid):
         pl = self.playlists.get(pid)
@@ -2055,6 +2103,8 @@ class ListeningView(QWidget):
             return
         lines = ["#EXTM3U"]
         for p in pl["paths"]:
+            if p.startswith("missing:"):
+                continue
             t = self.coll.by_path.get(p, {})
             lines.append(f"#EXTINF:{int(t.get('length') or 0)},{t.get('artist', '')} - {name_of(t) if t else Path(p).stem}")
             lines.append(p)
@@ -2182,6 +2232,25 @@ class ListeningView(QWidget):
                                         bar.b_rep.iconSize().width()))
             bar.b_rep.setToolTip({"off": "Repeat: off", "all": "Repeat: all", "one": "Repeat: this song"}[q.repeat])
 
+    def _wave_for(self, p):
+        """The waveform of the song that plays, worked out once per song (the samples are already decoded)."""
+        path = getattr(p, "path", None) if p is not None and getattr(p, "samples", None) else None
+        if path == getattr(self, "_wave_path", None):
+            return
+        self._wave_path = path
+        if not path:
+            for bar in (self.player, self.now):
+                bar.seek.set_peaks(None)
+            return
+        from .music import peaks
+        samples = p.samples
+
+        def done(pk, err, path=path):
+            if self._wave_path == path and pk:
+                for bar in (self.player, self.now):
+                    bar.seek.set_peaks(pk)
+        in_thread(lambda _: peaks(samples, 600), done)
+
     def sync_now(self, cover_only=False):
         """A new song started / stopped: titles, covers, the playing marks in the lists."""
         path = self.lib.playing_path
@@ -2227,6 +2296,7 @@ class ListeningView(QWidget):
         """Every 100 ms while visible: timeline, play button."""
         p = self.lib.player
         playing = bool(self.lib.playing_path)
+        self._wave_for(p if playing else None)
         dur, pos = (p.duration, p.position) if playing else (0, 0)
         kind = "play" if (not playing or p.paused) else "pause"
         for bar, big in ((self.player, False), (self.now, True)):

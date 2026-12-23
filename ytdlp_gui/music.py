@@ -26,12 +26,34 @@ LATENCY = 0.08            # seconds between "decoded" and "heard" (device buffer
 _NATIVE = (".mp3", ".flac", ".wav", ".ogg")   # miniaudio decodes these itself; the rest go through ffmpeg
 
 
-def bundled_track():
-    if ASSET_DIR.is_dir():
-        for f in sorted(ASSET_DIR.iterdir()):
-            if f.suffix.lower() in AUDIO_EXTS:
-                return str(f)
-    return None
+def bundled_track(look=None):
+    """The built-in track for a look: assets/music/<look>.mp3 (space / y2k), else the first one there."""
+    if not ASSET_DIR.is_dir():
+        return None
+    files = sorted(f for f in ASSET_DIR.iterdir() if f.suffix.lower() in AUDIO_EXTS)
+    own = [f for f in files if look and f.stem.lower() == look]
+    return str((own or files)[0]) if files else None
+
+
+def peaks(samples, n=600):
+    """The waveform: n values 0..1 (the loudest sample in each slice of the song, both channels), for drawing.
+    Strided slices keep it to a few milliseconds even for an hour-long mix."""
+    if not samples:
+        return []
+    total = len(samples)
+    n = max(1, min(n, total // 64 or 1))
+    per = total / n
+    step = max(2, int(per // 1500) * 2)          # an even step keeps left and right in step
+    out = []
+    for i in range(n):
+        a, b = int(i * per), int((i + 1) * per)
+        chunk = samples[a:b:step]
+        if chunk:
+            out.append(max(max(chunk), -min(chunk)))
+        else:
+            out.append(0)
+    top = max(out) or 1
+    return [min(1.0, (v / top) ** 0.8) for v in out]
 
 
 def decode(path, ffmpeg=None):

@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QFileDi
 
 from . import library as L
 from .collection import PlayQueue
+from .library_tools import LibraryTools
 from .runner import in_thread, ui_call
 from .services import fmt_dur
 from .theme import qc
@@ -242,7 +243,7 @@ class CoverSearchDialog(QDialog):
 
 
 # ---------------------------------------------------------------- the page
-class LibraryPage(QWidget):
+class LibraryPage(LibraryTools, QWidget):
     def __init__(self, win):
         super().__init__()
         self.win = win
@@ -261,7 +262,11 @@ class LibraryPage(QWidget):
         v.setSpacing(10)
         self.count = label("", "small")
         self.seg = Segmented(["Tags & sorting", "Listening"])
-        v.addLayout(hbox(label("Library", "title"), 12, self.count, "stretch", self.seg))
+        self.b_mf = button("Music folder  \u25be", "ghost", h=30)
+        self.b_mf.setToolTip("Your music folder: open or move it, copy in your other music, upgrade low-quality "
+                             "songs, find duplicates")
+        self.b_mf.clicked.connect(self.music_folder_menu)
+        v.addLayout(hbox(label("Library", "title"), 12, self.count, "stretch", self.b_mf, 8, self.seg))
         self.views = QStackedWidget()
         v.addWidget(self.views, 1)
         tags = QWidget()
@@ -590,19 +595,22 @@ class LibraryPage(QWidget):
 
     # ------------------------------------------------------------ folders / scanning
     def folders(self):
-        fs = self.win.prefs.get("LibraryFolders") or []
-        if not fs:
-            fs = sorted({c.dir.text().strip() for c in self.win.ctxs.values() if c.dir.text().strip()})
-        return fs
+        """The music folder's archive first, then any other folders you added (DJ copies are never shown)."""
+        mf = self.win.mf
+        arch = str(mf.archive)
+        fs = [f for f in self.win.prefs.get("LibraryFolders") or [] if f and Path(f) != mf.archive]
+        return [arch] + fs
 
     def edit_folders(self):
         d = QDialog(self)
         d.setWindowTitle("Library folders")
         d.resize(560, 340)
         v = QVBoxLayout(d)
-        v.addWidget(label("The Library shows every music file in these folders (and their sub-folders).", "subtitle", wrap=True))
+        v.addWidget(label("The Library always shows your music folder (" + str(self.win.mf.archive) + "). It can show "
+                          "music in other folders too (and their sub-folders) - add them here. To have it all in one "
+                          "place, use Music folder > Copy in music from other folders.", "subtitle", wrap=True))
         lst = QListWidget()
-        lst.addItems(self.folders())
+        lst.addItems(self.folders()[1:])
         v.addWidget(lst, 1)
         add, rm, ok = button("Add folder...", w=120, h=32), button("Remove", w=90, h=32), button("Done", "primary", 90, 32)
         v.addLayout(hbox(add, rm, "stretch", ok))
@@ -635,9 +643,13 @@ class LibraryPage(QWidget):
             self.last_scan = time.time()
             if res is not None:
                 self.all = res
+                self.win.mf.keys = {}
+                self.win.mf.learn(res)
             self.apply_filter()
             self.library_changed()
-        in_thread(lambda report: self.lib.scan(folders, lambda i, n: report((i, n))), done,
+        mf = self.win.mf
+        skip = [mf.dj, mf.data]
+        in_thread(lambda report: self.lib.scan(folders, lambda i, n: report((i, n)), skip=skip), done,
                   lambda x: set_status(self.count, f"reading tags... {x[0]} of {x[1]}", "muted"))
 
     # ------------------------------------------------------------ filtering
@@ -1038,6 +1050,10 @@ class LibraryPage(QWidget):
     def dj_menu(self):
         m = QMenu(self)
         m.addAction("Export to rekordbox (XML)...", self.export_rekordbox)
+        sel = self.selected()
+        a = m.addAction(f"Send the {len(sel)} selected to rbxport..." if sel else "Send to rbxport (select songs first)",
+                        lambda: self.send_to_rbxport(f"Ultimate DJ {datetime.now():%Y-%m-%d}", sel))
+        a.setEnabled(bool(sel))
         m.addAction("Open rbxport", self.open_rbxport)
         m.addSeparator()
         m.addAction("How do I get this into rekordbox?", self.rekordbox_help)
@@ -1079,37 +1095,34 @@ class LibraryPage(QWidget):
         path, _ = QFileDialog.getSaveFileName(self, "Save the rekordbox XML", default, "rekordbox XML (*.xml)")
         if not path:
             return
-        n = L.rekordbox_xml(playlists, path)
-        self.win.prefs["RekordboxXml"] = path
-        QMessageBox.information(self, "Exported", f"Saved {n} track(s) in {len(playlists)} playlist(s):\n{path}\n\n"
-                                + self.rekordbox_steps())
+        def write(pls):
+            n = L.rekordbox_xml(pls, path)
+            self.win.prefs["RekordboxXml"] = path
+            QMessageBox.information(self, "Exported", f"Saved {n} track(s) in {len(pls)} playlist(s):\n{path}\n\n"
+                                    + self.rekordbox_steps())
+        self.with_dj_copies(playlists, write)
 
     @staticmethod
     def rekordbox_steps():
-        return ("To use it in rekordbox:\n"
+        return ("Songs from your music folder are in it as their DJ copies (MP3 320 in the music folder's 'DJ copies', "
+                "made once - they don't change when a song is upgraded later, so your cue points stay).\n\n"
+                "To use it in rekordbox:\n"
                 "1. rekordbox > Preferences > Advanced > Database > rekordbox xml: choose this file\n"
                 "2. In the left sidebar open 'rekordbox xml', right-click the playlist > Import Playlist\n"
-                "Then export to USB from rekordbox - or with rbxport.")
+                "Then export to USB from rekordbox - or use Send to rbxport (no rekordbox needed).")
 
     def rekordbox_help(self):
         QMessageBox.information(self, "rekordbox", "Only needed if you use rekordbox.\n\n" + self.rekordbox_steps())
 
     def open_rbxport(self):
-        import subprocess
-        exe = self.win.prefs.get("Rbxport") or ""
-        if not exe or not Path(exe).exists():
-            exe, _ = QFileDialog.getOpenFileName(self, "Where is rbxport? (choose the app)", str(Path.home()),
-                                                 "Programs (*.exe *.app);;All files (*)")
-            if not exe:
-                return
-            self.win.prefs["Rbxport"] = exe
-        try:
-            if exe.endswith(".app"):
-                subprocess.Popen(["open", exe])
-            else:
-                subprocess.Popen([exe], cwd=str(Path(exe).parent))
-        except OSError as e:
-            QMessageBox.warning(self, "rbxport", f"Could not start rbxport: {e}")
+        from . import rbxport
+
+        def go(app):
+            try:
+                rbxport.open_app(app)
+            except OSError as e:
+                QMessageBox.warning(self, "rbxport", f"Could not start rbxport: {e}")
+        self.rbxport_app(go)
 
 
 class MiniPlayer(QFrame):

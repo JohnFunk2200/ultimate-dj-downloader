@@ -54,12 +54,63 @@ Logs are stored in the same `yt-dlp-gui` folder, and settings in `%APPDATA%\yt-d
 * While a Library track is loaded, a small player with the track's cover art sits under the visualizer: pause,
   skip and scrub from any page; click the cover or title for the Now Playing screen. Timeline and volume bars jump
   to wherever you click.
-* One **Download** page: paste or drop anything in the bar at the top; the page switches to the right service's
-  settings by itself (the YouTube / SoundCloud / Spotify / TIDAL buttons show a service's settings directly).
+* One **Download** page: paste or drop anything in the bar at the top and the options change to fit that link (the
+  line under the bar says what's loaded: "SoundCloud set - Night Drive - 24 songs"). No tabs: a job running on
+  another link shows as a small chip there instead. **Recent** has the last 15 links and albums. Typing a name
+  instead of a link searches (see *Search by name*). A long download that finishes while you're in another app
+  bounces the Dock icon / flashes the taskbar and shows a notification.
 * The boot intro can be turned off in the music menu. A click or any key skips it.
-* **Background music:** put the track in `ytdlp_gui/assets/music/` (MP3, FLAC, WAV or OGG) and it is built into the app.
-  Users can mute it, change the volume, or pick their own track from the music button.
+* **Background music:** one track per look in `ytdlp_gui/assets/music/` (`space.mp3`, `y2k.mp3`), built into the app.
+  Users can mute it, change the volume, or pick their own track for each look from the music button.
+* **Welcome screen** on the first start (and once after updating to 3.3): pick the look, where the music folder
+  goes, and a pointer to the Guide.
 * Fonts: Orbitron, Varela Round, Silkscreen and JetBrains Mono (SIL Open Font License, see `ytdlp_gui/assets/fonts`).
+
+## Music folder
+
+Songs go into one folder (default `~/Music/Ultimate DJ`; an external drive is fine - when it isn't plugged in the
+app says so instead of saving elsewhere). **Music to > Change...** on the Download page moves it.
+
+* **Archive/** - `Artist / Album / 01 Title.ext`, **one master per song**: the best quality you have. A download of
+  a song you already have at least as good is dropped; a better one replaces the old file (to the Trash).
+  Playlists and tracks with an album get their real track numbers; playlist positions are never written as
+  track numbers (the playlist keeps the order).
+* **DJ copies/** - MP3 320 copies (MP3s copied as they are), made the first time a song is exported to rekordbox
+  or sent to rbxport, and **never changed afterwards** - an upgraded master doesn't touch them, so cue points and
+  beat grids stay.
+* **App data/** - which DJ copy belongs to which master, a copy of the playlists (paths stored relative to the music
+  folder, so they survive a move to another drive or computer) and the per-run download folders.
+
+**Library > Music folder** (top right): open / move it, **Copy in music from other folders** (the best copy of each
+song is copied in; the originals stay and count as the DJ copies rekordbox already uses; shows the space it needs
+first), **Clean up the old folders** (afterwards: originals to the Trash), **Upgrade low-quality songs** (everything
+under 256 kbps looked up on Soulseek; a better file replaces the master, the DJ copy stays) and **Find duplicates**.
+The Library always shows the archive (never the DJ copies), plus any other folders you add.
+
+## Playlists, rekordbox and rbxport
+
+* A downloaded **playlist** (Spotify / TIDAL playlist, SoundCloud set, YouTube playlist) becomes a playlist in
+  Library > Listening with the same name and order. Songs you already had are in it; songs that weren't found show
+  greyed out. **Update** on the playlist reads the link again, downloads only what's new (songs you have are skipped)
+  and tries the missing ones again. Albums and search results don't make playlists (they're in Albums anyway).
+* The playlist's **...** menu: **Send to rbxport**, **Export to rekordbox (XML)** (with the DJ copies), **Export as
+  folder** (the songs copied into one folder in playlist order, optionally MP3 320, with an M3U inside) and **Export
+  as M3U**.
+* **Send to rbxport**: [rbxport](https://rbxport.com) (open source, GPL) analyses songs and writes Pioneer USB sticks
+  without rekordbox. It's a separate app; the app installs it with one click from rbxport's own download server.
+  On a Mac the app drives it through rbxport's documented AppleScript interface: it imports the *DJ copies* folder
+  (songs rbxport already has aren't added twice; the playlist the folder import makes is removed again), makes or
+  updates the playlist, and can write it to a USB stick. rbxport's Library Protection is turned off for those
+  seconds and back on, and it refuses while rekordbox runs. On Windows (rbxport has no scripting there) the app
+  opens rbxport and the DJ copies folder to drag in.
+
+## Search by name
+
+Type an artist, song or album in the bar instead of a link: songs and albums come from Deezer's public catalog
+(iTunes as a fallback), with real tags, track numbers, ISRC and covers. The chosen songs become a list on the
+Spotify page and are found on Soulseek / YouTube Music as set under *Find the songs on*. **Download the album** asks
+sockseek for **one whole album folder** first (a CSV album row: the same rip and quality for every song), matches its
+files to the tracklist by title and length, and finds the gaps song by song. Spotify / TIDAL album links do the same.
 
 ## Guide (in the app)
 
@@ -80,8 +131,10 @@ Apple Music / iTunes does:
   Tags & sorting page -> **Fill in missing albums**) finds them in the iTunes / Deezer catalogs and writes the album,
   plus the year and cover art when those are missing too.
 * **Playlists**: New Playlist (type the name right away), drag songs or whole albums onto a playlist in the sidebar,
-  drag to reorder inside it, Delete removes. Export a playlist to rekordbox (XML) or as M3U. Kept in
-  `playlists.json` in the settings folder.
+  drag to reorder inside it, Delete removes. Downloaded playlists appear by themselves (see above). Kept in
+  `playlists.json` in the settings folder, with a copy in the music folder's App data.
+* The timeline in the player bar and on Now Playing is the song's **waveform** (the part played in color); click or
+  drag anywhere on it.
 * **Up Next** (the list button, top right): Play Next / Add to Queue from any right-click menu, drag to reorder,
   double-click to jump. **Shuffle** and **Repeat** (off / all / one) are remembered.
 * **Now Playing**: click the cover in the player bar (or the sidebar mini player) for the big cover, the controls and
@@ -98,9 +151,12 @@ start empty for 0:00, the end empty for "to the end"). Only that part is downloa
 cut to the exact second, and the file name gets `(part 1.02.30-1.10.00)` so several parts of one video don't overwrite
 each other.
 
-## Soulseek (Spotify / TIDAL lists, playlist files)
+## Soulseek (Spotify / TIDAL lists, playlist files, SoundCloud)
 
-Under **Find the songs on**, pick **Soulseek, then YouTube Music** or **Soulseek only**. The app then:
+Under **Find the songs on**, pick **Soulseek, then YouTube Music** or **Soulseek only**. On the SoundCloud page,
+**Find the songs on** decides how Soulseek is used: *locked tracks from Soulseek, then YouTube Music* (default:
+only Go+ / label tracks SoundCloud only previews), *Soulseek first* (every track; SoundCloud's own file when
+Soulseek doesn't have it), *locked tracks from YouTube Music* or *SoundCloud only*. The app then:
 
 * downloads [sockseek](https://github.com/fiso64/sockseek) once (about 45 MB, Tools & updates shows it) and makes a
   Soulseek account by itself the first time (a made-up name like "vinylbooth4821" and a random password - Soulseek
@@ -120,7 +176,9 @@ Under **Find the songs on**, pick **Soulseek, then YouTube Music** or **Soulseek
 * sends what Soulseek doesn't have on to YouTube Music / YouTube (or lists it as not found).
 
 sockseek doesn't share files. Many Soulseek users only upload to people who share, so share a folder with a normal
-Soulseek client (SoulseekQt, Nicotine+) as well. Behind a VPN, enter the VPN's forwarded port in **Soulseek login...**.
+Soulseek client (SoulseekQt, Nicotine+) as well - with the same account, but not while the app downloads: Soulseek
+allows one login per name, and the server disconnects the other one. Behind a VPN, enter the VPN's forwarded port in
+**Soulseek login...**.
 Only download music you are allowed to.
 
 ## YouTube says "confirm you're not a bot"
@@ -128,7 +186,14 @@ Only download music you are allowed to.
 YouTube sometimes refuses to open videos for yt-dlp while its search still works - most often behind a VPN.
 Check then still finds the song from the search list (marked "quality unknown") and says "YouTube blocked N
 look-up(s)"; the log names the reason. Turn the VPN off for the download, or pick your browser under **Browser
-login** so yt-dlp uses your YouTube login.
+login** so yt-dlp uses your YouTube login - any Google account gets past the bot check (a spare one is safest);
+Premium only adds 256 kbps.
+
+## Cutting on a Mac (FFmpeg 9)
+
+Cutting a part makes yt-dlp hand the download to ffmpeg. FFmpeg 9 checks HTTPS certificates by default, and the
+static Mac / Linux builds can't find the system's certificate list, so it failed with "certificate verify failed".
+The app now passes certifi's list (`--downloader-args "ffmpeg_i:-ca_file ..."`); checking stays on.
 
 ## Real-quality check
 
@@ -140,8 +205,9 @@ not proof.
 
 ## Skip songs you already have
 
-**Skip songs I already have** (Spotify / TIDAL) skips a song when it is already in the save folder in any format, or
-anywhere in your Library (the folders on the Library page, as of its last scan) with the same artist and title.
+**Skip songs I already have** (Spotify / TIDAL / SoundCloud) skips a song when it is anywhere in your Library (the
+music folder and the folders on the Library page, as of its last scan) with the same artist and title. "feat."
+guests (in the artist or the title) and "Remastered" don't count. A skipped song still goes in the playlist.
 
 ## TIDAL key (whole playlists instead of a few songs)
 

@@ -200,14 +200,14 @@ def _buttons(c, r):
 {pri_p} {{ background: {c['AccentDown']}; }}"""
     if kind == "glass":
         return f"""
-{any_btn} {{ color: {c['Text']}; border: 1px solid rgba(150, 170, 255, 0.30); border-radius: {r}px; padding: 6px 15px;
+{any_btn} {{ color: {c['Text']}; border: 1px solid #353F6B; border-radius: {r}px; padding: 6px 15px;
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(255, 255, 255, 0.10),
     stop:1 rgba(255, 255, 255, 0.03)); }}
 {hov} {{ border: 1px solid {c['Accent']}; color: {c['AccentHover']};
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(124, 227, 242, 0.20),
     stop:1 rgba(124, 227, 242, 0.06)); }}
 {prs} {{ background: rgba(124, 227, 242, 0.24); }}
-{pri} {{ color: {c['OnAccent']}; border: 1px solid rgba(255, 255, 255, 0.35); font-weight: 700;
+{pri} {{ color: {c['OnAccent']}; border: 1px solid #C6D4FF; font-weight: 700;
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #8EEBF7, stop:0.55 #A3B4FF, stop:1 #CDA6FF); }}
 {pri_h} {{ color: {c['OnAccent']}; background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #B6F4FB,
     stop:0.55 #BCC9FF, stop:1 #DEC2FF); }}

@@ -14,15 +14,73 @@ SECTIONS = [
 <h1>Quick start</h1>
 <ol>
 <li><b>Copy a link</b> - YouTube, YouTube Music, SoundCloud, Spotify or TIDAL (a song, an album or a whole playlist) -
-and paste it in the bar at the top. The app opens the right page by itself.</li>
+and paste it in the bar at the top. The options below change to fit that link. <b>No link?</b> Type an artist,
+song or album name and press GO to search (see <a href="#search">Search</a>). <i>Recent</i> has what you had before.</li>
 <li><b>Press Check</b> (optional, handy for playlists). You see every song, where it will come from and in what
 quality, before anything is downloaded.</li>
-<li><b>Press Download.</b> The files go to the <i>Save to</i> folder, with title, artist, album and cover art.</li>
-<li><b>Library</b> plays your music (Listening), fixes tags and exports playlists to rekordbox (Tags &amp; sorting).</li>
+<li><b>Press Download.</b> Songs go into your <a href="#music">music folder</a>, sorted by artist and album, with title,
+artist, album and cover art. Videos go to the <i>Save to</i> folder.</li>
+<li><b>Library</b> plays your music (Listening), fixes tags (Tags &amp; sorting) and has your playlists - a playlist you
+download shows up there by itself (see <a href="#playlists">Playlists and DJ apps</a>).</li>
 </ol>
 <p class="note"><b>Spotify and TIDAL:</b> the app can't download from Spotify or TIDAL themselves. It reads the song
 list and finds every song somewhere else - on YouTube Music or on Soulseek, whichever you pick under
 <i>Find the songs on</i>. So the sound quality is that of where the song was found (see the next section).</p>
+"""),
+    ("music", "Your music folder", """
+<h1>Your music folder</h1>
+<p>Every song you download goes into one folder (the <i>Music to</i> line on the Download page; at first
+<i>Music / Ultimate DJ</i> in your home folder). An external drive is fine - when it isn't plugged in, the app says so
+instead of saving somewhere else. <i>Change...</i> moves it.</p>
+<table width="100%" cellspacing="0" cellpadding="7">
+<tr><td><b>Archive</b></td><td>Your songs, sorted: <i>Artist / Album / 01 Title</i>. <b>One copy per song</b> - the best
+quality you have. Download a song you already have in better quality, and the new file is dropped; download it
+in better quality, and it replaces the old one (which goes to the Trash).</td></tr>
+<tr><td><b>DJ copies</b></td><td>MP3 320 copies for rekordbox and rbxport, made when you first export a song. They
+<b>never change</b> - not even when the song in the Archive gets upgraded - so the cue points and beat grids you set in
+your DJ app stay. (MP3 also plays on every CDJ, the old ones too.)</td></tr>
+<tr><td><b>App data</b></td><td>A copy of your playlists and settings, so a backup of this one folder has
+everything.</td></tr>
+</table>
+<h2>The Music folder menu (Library, top right)</h2>
+<ul>
+<li><b>Copy in music from other folders</b> - your songs from elsewhere are copied into the Archive (the best copy of
+each). The originals stay where they are and rekordbox keeps using them: they count as those songs' DJ copies. It
+shows how much room it needs first.</li>
+<li><b>Clean up the old folders</b> - afterwards, when you're happy: moves those originals to the Trash. rekordbox then
+shows them as missing, and the next export makes new DJ copies.</li>
+<li><b>Upgrade low-quality songs</b> - everything under 256 kbps (mostly YouTube downloads) is looked up on Soulseek.
+A better file replaces the one in the Archive; the DJ copy stays, so your cue points stay.</li>
+<li><b>Find duplicates</b> - keeps the best copy of each song; playlists switch to it.</li>
+</ul>
+"""),
+    ("playlists", "Playlists and DJ apps", """
+<h1>Playlists and DJ apps</h1>
+<p>Download a <b>playlist</b> (Spotify, TIDAL, SoundCloud set, YouTube playlist) and a playlist with the same name and
+order appears in <i>Library &gt; Listening</i>. Songs you already had are in it too; songs that weren't found show in
+grey. <b>Update</b> (on the playlist) gets the songs added since last time and tries the missing ones again - songs
+you have are skipped.</p>
+<h2>Getting a playlist out (the ... button on a playlist)</h2>
+<table width="100%" cellspacing="0" cellpadding="7">
+<tr><td><b>Send to rbxport</b></td><td>rbxport is a free, separate app (rbxport.com) that analyses songs (BPM, beat grid,
+key) and writes USB sticks for Pioneer CDJs - no rekordbox needed. The app installs it for you the first time. On a
+Mac it hands rbxport the playlist directly (and can write it to a USB stick); on Windows it opens rbxport and the
+DJ copies folder - drag that folder onto Playlists. Quit rekordbox first.</td></tr>
+<tr><td><b>Export to rekordbox (XML)</b></td><td>A file rekordbox reads (Preferences &gt; Advanced &gt; rekordbox xml),
+with the songs as their DJ copies.</td></tr>
+<tr><td><b>Export as folder</b></td><td>All songs copied into one folder, numbered in playlist order (MP3 320 if you
+like) - for a USB stick, a car or a friend.</td></tr>
+<tr><td><b>Export as M3U</b></td><td>A plain playlist file for other music apps.</td></tr>
+</table>
+"""),
+    ("search", "Search by name", """
+<h1>Search by name</h1>
+<p>Type an artist, song or album in the bar at the top (instead of a link) and press GO. You get songs and albums
+from a music catalog (Deezer), with their real tags and covers. Pick songs and press <i>Download the selected
+songs</i>, or pick an album and press <i>Download the album</i>.</p>
+<p>The songs are then found like a Spotify list - on Soulseek or YouTube Music, as set under <i>Find the songs on</i>
+on the Spotify page. An album first tries to get <b>one whole album folder</b> from Soulseek (the same rip and
+quality for every song), checks it against the tracklist, and finds whatever is missing song by song.</p>
 """),
     ("quality", "What sound quality you get", """
 <h1>What sound quality you get</h1>
@@ -59,7 +117,8 @@ browser.</p>
 <ul>
 <li><b>256 kbps audio</b> - only with a YouTube Premium (or YouTube Music Premium) account.</li>
 <li>Age-restricted, private or members-only videos.</li>
-<li>When YouTube says <i>"confirm you're not a bot"</i> (see <a href="#vpn">VPN</a>).</li>
+<li>When YouTube says <i>"confirm you're not a bot"</i>, usually because of a VPN - any Google account gets you
+past it, no Premium needed (see <a href="#vpn">VPN</a>).</li>
 </ul>
 <p>Without Premium and without those problems, leave it on <b>None</b> - you get the same 128 kbps either way.</p>
 <h2>Which browser</h2>
@@ -82,8 +141,10 @@ so songs are found, but the download itself is refused. In the app that looks li
 <li>Search... finds results but the Quality column stays empty,</li>
 <li>downloads fail, and the Log says why.</li>
 </ul>
-<p><b>Fix, easiest first:</b> turn the VPN off while you download from YouTube; or switch to a VPN server in your
-own country; or use the <a href="#youtube">YouTube login</a>.</p>
+<p><b>Fix, easiest first:</b> turn the VPN off while you download from YouTube, or use the
+<a href="#youtube">YouTube login</a>. <b>Any Google account works</b> for this (a spare one is safest) - Premium is
+not needed to get past the bot check; Premium only adds the 256 kbps audio. Switching to a VPN server in your own
+country sometimes helps too.</p>
 <h2>Soulseek and VPNs</h2>
 <p>Soulseek works through a VPN. But with a VPN, other people can't connect to you unless your VPN offers
 <b>port forwarding</b> (Proton VPN does, on its paid plans). Downloads still work without it - an open port just
@@ -116,6 +177,10 @@ becomes a new account the first time it logs in.</p>
 <li>Some people only let others download if they share music back. The app can't share files yet, so now and
 then a download is refused - the app just tries someone else.</li>
 </ul>
+<h2>Sharing anyway</h2>
+<p>You can share with SoulseekQt (or Nicotine+) on the <b>same account</b>: put that account under <i>Soulseek
+login...</i> here and share your folder there. Just <b>quit SoulseekQt while the app downloads</b> - Soulseek allows one
+login per name at a time, so the two would keep logging each other out.</p>
 <p class="warn">Only download music you are allowed to.</p>
 """),
     ("settings", "Settings to use", """
@@ -142,12 +207,14 @@ must play everywhere</td></tr>
 <table width="100%" cellspacing="0" cellpadding="7">
 <tr><td>Browser login</td><td>The browser where you're logged in to SoundCloud - needed for the artist's own files on
 <i>Free download</i> tracks</td></tr>
-<tr><td>Locked tracks</td><td><b>On</b>: songs SoundCloud won't play without a subscription are fetched from YouTube
-Music instead</td></tr>
+<tr><td>Find the songs on</td><td><b>SoundCloud - locked tracks from Soulseek, then YouTube Music</b>: tracks SoundCloud
+won't give you in full (Go+ / label releases, only a preview plays) come from Soulseek or YouTube Music.
+<b>Soulseek first</b> tries Soulseek for every track (FLAC / 320 kbps) and only takes SoundCloud's file when Soulseek
+doesn't have it - better sound, but edits and bootlegs are often only on SoundCloud.</td></tr>
 </table>
 <h2>Always</h2>
 <ul>
-<li>VPN <b>off</b> while downloading from YouTube (see <a href="#vpn">VPN</a>).</li>
+<li>VPN <b>off</b> while downloading from YouTube - or a YouTube login, any Google account (see <a href="#vpn">VPN</a>).</li>
 <li>Keep the tools up to date: <i>Tools &amp; updates</i> in the sidebar. YouTube changes things often, and an old
 yt-dlp is the most common reason downloads suddenly stop working.</li>
 </ul>

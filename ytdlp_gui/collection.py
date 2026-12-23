@@ -2,6 +2,7 @@
 the play queue (Up Next, shuffle, repeat) and playlists. Kept plain so it is easy to test."""
 
 import json
+import os
 import random
 import re
 import time
@@ -293,28 +294,63 @@ class PlayQueue:
 
 # ---------------------------------------------------------------- playlists
 class Playlists:
-    """Your playlists, kept in a small JSON file next to the settings: [{id, name, paths, created}]."""
+    """Your playlists, kept in a small JSON file next to the settings: [{id, name, paths, created}] (downloaded ones
+    also remember source / service / updated). Songs in the music folder are stored relative to it ('@/Archive/...')
+    so the playlists keep working when the folder moves (another drive, another computer); a copy is kept in the
+    music folder's 'App data' for backups. 'missing:Artist - Title' = a song of a downloaded playlist that
+    wasn't found."""
 
-    def __init__(self, file):
+    def __init__(self, file, root=None, mirror=None):
         self.file = Path(file)
+        self.root, self.mirror = (str(Path(root)) if root else None), (Path(mirror) if mirror else None)
         self.items = []
         self.load()
 
+    def set_root(self, root, mirror=None):
+        self.root, self.mirror = (str(Path(root)) if root else None), (Path(mirror) if mirror else None)
+        self.load()
+
+    def _out(self, p):
+        r = self.root
+        if r and p.startswith(r + os.sep):
+            return "@/" + Path(p[len(r) + 1:]).as_posix()
+        return p
+
+    def _in(self, p):
+        if p.startswith("@/") and self.root:
+            return str(Path(self.root) / p[2:])
+        return p
+
     def load(self):
-        try:
-            data = json.loads(self.file.read_text("utf-8"))
-            self.items = [p for p in data.get("playlists", []) if isinstance(p, dict) and p.get("id")]
-        except (OSError, ValueError):
-            self.items = []
+        data = None
+        for f in (self.file, self.mirror):      # the mirror in the music folder: a new computer / reinstall
+            if f is None:
+                continue
+            try:
+                data = json.loads(f.read_text("utf-8"))
+                break
+            except (OSError, ValueError):
+                continue
+        self.items = [p for p in (data or {}).get("playlists", []) if isinstance(p, dict) and p.get("id")]
+        for p in self.items:
+            p["paths"] = [self._in(x) for x in p.get("paths") or [] if isinstance(x, str)]
 
     def save(self):
-        try:
-            self.file.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.file.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"version": 1, "playlists": self.items}, indent=1), "utf-8")
-            tmp.replace(self.file)
-        except OSError:
-            pass
+        out = [dict(p, paths=[self._out(x) for x in p["paths"]]) for p in self.items]
+        text = json.dumps({"version": 1, "playlists": out}, indent=1)
+        for f in (self.file, self.mirror):
+            if f is None or (f is self.mirror and not Path(self.root or "").is_dir()):
+                continue
+            try:
+                f.parent.mkdir(parents=True, exist_ok=True)
+                tmp = f.with_suffix(".tmp")
+                tmp.write_text(text, "utf-8")
+                tmp.replace(f)
+            except OSError:
+                pass
+
+    def by_source(self, source):
+        return next((p for p in self.items if source and p.get("source") == source), None)
 
     def get(self, pid):
         return next((p for p in self.items if p["id"] == pid), None)
