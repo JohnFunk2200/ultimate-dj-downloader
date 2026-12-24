@@ -217,7 +217,10 @@ Music → YouTube* (default: only Go+ / label tracks SoundCloud only previews), 
   Songs with no result get a second, harder try (looser search, longer wait).
 * **The check** (when a playlist is pasted) searches Soulseek too, without downloading: each song shows what
   Soulseek has (e.g. "FLAC 16-bit", the file and the user). With the whole chain, the songs Soulseek doesn't have are
-  then checked on YouTube Music, then YouTube.
+  then checked on YouTube Music, then YouTube. The check remembers the exact file it found (user + path), and
+  Download gets those files straight away as `slsk://` links (one sockseek run, `--input-type list`) - no second
+  search. A file that's gone by then (the user went offline) is searched for again. An album whose files the check
+  found in one folder of one user comes down the same way; otherwise the album-folder search runs.
 * A wrong Soulseek password stops the run right away, says so and opens the login box; the song list stays as it
   was, so just press the button again. ("INVALIDPASS" means the user name exists with another password - pick a
   new name to make a new account. If the app made the name itself, it just makes a new one.)

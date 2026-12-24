@@ -898,6 +898,8 @@ class MainWindow(QMainWindow):
             tr.folder = tr.folder or ""
         if not url.startswith("playlist:"):
             c.fill_pid = None
+        if album:
+            self.set_album_artist(songs, album)
         c.url.setText(url)
         c.songs, c.songs_url, c.songs_name, c.unread, c.album_job = songs, url, name, 0, album
         c.checked_at = 0
@@ -1635,6 +1637,19 @@ class MainWindow(QMainWindow):
             self.invoke_check(c)
         else:
             self.invoke_download(c)
+
+    @staticmethod
+    def set_album_artist(tracks, job):
+        """An album's songs all get one album artist - the album's main artist, or 'Various Artists' for a
+        compilation - so guest acts don't split it into several albums (or folders)."""
+        if job and job.artist:
+            aa = job.artist
+        elif len(tracks) > 1 and len({soulseek.first_artists(t.artist) for t in tracks}) >= 3:
+            aa = "Various Artists"
+        else:
+            return
+        for t in tracks:
+            t.albumartist = aa
 
     def get_missing(self, pid):
         """A playlist's songs you don't have yet: checked and downloaded like a pasted playlist (Library, or in Just
@@ -2802,6 +2817,7 @@ class MainWindow(QMainWindow):
                 main, n = Counter(soulseek.first_artists(t.artist) for t in tracks).most_common(1)[0]
                 if main and n >= len(tracks) / 2:
                     c.album_job = Obj(artist=main, title=tracks[0].album, tracks=len(tracks))
+                self.set_album_artist(tracks, c.album_job)
             if len(names) == 1:
                 c.songs_name = names[0]
             elif names:
@@ -3043,7 +3059,7 @@ class MainWindow(QMainWindow):
         c.log.add("")
         if stages and stages[0] == "slsk":
             if c.album_job and len(tracks) > 1 and not self.run.upgrade and \
-                    c.songs_url == (self.run.url or "").strip():
+                    c.songs_url == (self.run.url or "").strip() and not self.one_folder_picked(tracks):
                 self.start_album_pass(c, tracks, list(stages[1:]))
                 return
             self.start_slsk_pass(c, tracks, list(stages[1:]))
@@ -3152,6 +3168,9 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _slsk_find(st, d):
+        tr = (st.by_file or {}).get(d.get("filename"))
+        if tr is not None and id(tr) not in st.found:
+            return tr
         for tr in st.by_key.get(soulseek.key(d.get("artist"), d.get("title")), []):
             if id(tr) not in st.found:
                 return tr
@@ -3253,6 +3272,21 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(50, ask)
 
     # ---- Download: Soulseek first, then (optionally) YouTube Music / YouTube for the rest
+    def picked(self, tracks):
+        """Songs whose exact Soulseek file the check found in the last few hours."""
+        fresh = time.time() - 6 * 3600
+        return [tr for tr in tracks if tr.slsk_pick and (tr.slsk_pick.get("at") or 0) > fresh]
+
+    def one_folder_picked(self, tracks):
+        """The check found every song of an album in one folder of one user (the same rip): get those files
+        straight away instead of searching for an album folder again."""
+        found = [t for t in tracks if t.status == "found-slsk"]
+        picks = self.picked(found)
+        if not found or len(picks) < len(found):
+            return False
+        where = {(p.slsk_pick["user"], p.slsk_pick["file"].replace("\\", "/").rsplit("/", 1)[0]) for p in picks}
+        return len(where) == 1
+
     def start_slsk_pass(self, c, tracks, rest):
         m = self.mt
         self.slsk_ctx = c
@@ -3262,6 +3296,7 @@ class MainWindow(QMainWindow):
             self.start_next_match()
             return
         prev = {id(tr): tr.status for tr in cands}
+        base = Obj(cands=cands, found={}, dir=None)        # _slsk_finish takes the songs from the first run
 
         def give_up(why):
             if why == "cancelled":
@@ -3275,30 +3310,79 @@ class MainWindow(QMainWindow):
             else:
                 self._slsk_skip(c, cands, rest, "the Soulseek helper could not be installed")
 
-        def first(st):
+        def search(todo, runs):
+            def first(st):
+                if self.cancelled:
+                    return self._slsk_cancel(st)
+                problem = self.slsk_problem(st)
+                if problem:
+                    kind, msg = problem
+                    if kind == "login" or not rest:
+                        return self.slsk_stop(c, st, prev, kind, msg)
+                    c.log.add(f"    Soulseek did not work: {msg}", "Danger")
+                    for tr in st.cands:
+                        tr.status = prev.get(id(tr), "pending")
+                        self.update_song_row(tr)
+                    if runs:
+                        return self._slsk_finish(c, [base] + runs, rest)
+                    return self._slsk_skip(c, st.cands, rest, "it could not get going")
+                missed = [tr for tr in st.cands if id(tr) not in st.found]
+                if not missed:
+                    return self._slsk_finish(c, [base] + runs + [st], rest)
+                self.slsk_run(c, missed, soulseek.HARDER,
+                              lambda st2: self._slsk_finish(c, [base] + runs + [st, st2], rest),
+                              f"> Searching harder for {len(missed)} song(s) - looser search, longer wait...")
+            self.slsk_run(c, todo, (), first,
+                          f"> Looking for {len(todo)} song(s) on Soulseek - {c.slsk_q.currentText().split('  (')[0]}...\n"
+                          "    searches are spaced out so Soulseek doesn't ban the account - long lists take a while")
+
+        picked = self.picked(cands)
+        if not picked:
+            self.slsk_ready(c, lambda: search(cands, []), give_up)
+            return
+
+        def after_links(st):
             if self.cancelled:
                 return self._slsk_cancel(st)
             problem = self.slsk_problem(st)
-            if problem:
-                kind, msg = problem
-                if kind == "login" or not rest:
-                    return self.slsk_stop(c, st, prev, kind, msg)
-                c.log.add(f"    Soulseek did not work: {msg}", "Danger")
-                for tr in st.cands:
-                    tr.status = prev.get(id(tr), "pending")
-                    self.update_song_row(tr)
-                return self._slsk_skip(c, st.cands, rest, "it could not get going")
-            missed = [tr for tr in st.cands if id(tr) not in st.found]
-            if not missed:
-                return self._slsk_finish(c, [st], rest)
-            self.slsk_run(c, missed, soulseek.HARDER,
-                          lambda st2: self._slsk_finish(c, [st, st2], rest),
-                          f"> Searching harder for {len(missed)} song(s) - looser search, longer wait...")
+            if problem and problem[0] == "login":
+                return self.slsk_stop(c, st, prev, *problem)
+            missed = [tr for tr in picked if id(tr) not in st.found]
+            for tr in missed:
+                tr.slsk_pick = None                  # gone (user offline...): search for another copy
+            todo = missed + [tr for tr in cands if tr not in picked]
+            if missed:
+                c.log.add(f"    {len(missed)} of those files couldn't be downloaded (the user is offline?) - "
+                          "searching for other copies", "Muted")
+            if todo:
+                search(todo, [st])
+            else:
+                self._slsk_finish(c, [base, st], rest)
+        self.slsk_ready(c, lambda: self.slsk_links(c, picked, after_links), give_up)
 
-        self.slsk_ready(c, lambda: self.slsk_run(
-            c, cands, (), first,
-            f"> Looking for {len(cands)} song(s) on Soulseek - {c.slsk_q.currentText().split('  (')[0]}...\n"
-            "    searches are spaced out so Soulseek doesn't ban the account - long lists take a while"), give_up)
+    def slsk_links(self, c, tracks, on_done):
+        """Download the exact files the check found - no new search."""
+        try:
+            soulseek.write_config(self.prefs["SlskUser"], self.prefs["SlskPass"])
+            inc = Path(self.run.dir) / f".soulseek-{uuid.uuid4().hex[:8]}"
+            inc.mkdir(parents=True, exist_ok=True)
+            rows = soulseek.write_links(tracks, inc / "files.txt")
+        except OSError as e:
+            on_done(Obj(found={}, results={}, events=0, errors=[f"could not write its files: {e}"], dir=None,
+                        cands=tracks))
+            return
+        st = Obj(dir=inc, rows=rows, cands=tracks, found={}, results={}, done=0, total=len(tracks), by_key={},
+                 by_file={(tr.slsk_pick or {}).get("file"): tr for tr in tracks}, errors=[], events=0, lists=[],
+                 on_done=on_done)
+        for tr in tracks:
+            tr.status = "downloading"
+            self.update_song_row(tr)
+        c.log.add(f"> Downloading {len(tracks)} song(s) from Soulseek - the files the check found, no new search",
+                  "Accent")
+        set_status(c.status, f"Soulseek: downloading {len(tracks)} song(s)...")
+        set_progress(c.bar, 0)
+        a = soulseek.link_args(inc / "files.txt", inc, self.prefs.get("SlskPort") or 0)
+        self.start_tool(tools.find("sockseek"), a, self._slsk_line, self._slsk_exit, st)
 
     # ---- Download album: the whole album folder from Soulseek first, then the gaps song by song
     def start_album_pass(self, c, tracks, rest):
@@ -3463,7 +3547,8 @@ class MainWindow(QMainWindow):
                 if meta:
                     # only what we know: an empty value would wipe the file's own tag (Spotify playlists
                     # don't say the album, the Soulseek file usually does)
-                    tags = {k: v for k, v in (("title", tr.title), ("artist", tr.artist), ("album", tr.album)) if v}
+                    tags = {k: v for k, v in (("title", tr.title), ("artist", tr.artist), ("album", tr.album),
+                                              ("albumartist", tr.albumartist)) if v}
                     if (m.number or (m.archive and tr.in_album)) and tr.num:
                         tags["track"] = str(tr.num)
                     try:
@@ -3595,6 +3680,8 @@ class MainWindow(QMainWindow):
                 if res:
                     tr.src_q, tr.match_title = soulseek.describe_result(res[0])
                     tr.status = "found-slsk"
+                    pick = soulseek.pick_of(res[0])
+                    tr.slsk_pick = dict(pick, at=time.time()) if pick else None
                     c.log.add(f"    on Soulseek: {tr.file.name}  -  {tr.src_q}, {len(res)} file(s)", "Success")
                 elif c.key == "sc" and tr.url:      # 'Soulseek first': not there, so SoundCloud's own file
                     tr.status = prev.get(id(tr), "available")
@@ -3746,6 +3833,8 @@ class MainWindow(QMainWindow):
                 a += ["--parse-metadata", meta_value(tr.artist) + ":(?P<meta_artist>.+)"]
             if tr.album:
                 a += ["--parse-metadata", meta_value(tr.album) + ":(?P<meta_album>.+)"]
+            if tr.albumartist:
+                a += ["--parse-metadata", meta_value(tr.albumartist) + ":(?P<meta_album_artist>.+)"]
             if (m.number or (m.archive and tr.in_album)) and tr.num:
                 a += ["--parse-metadata", meta_value(str(tr.num)) + ":(?P<meta_track>.+)"]
         out = tr.file.sub + "/" if tr.file.sub else ""

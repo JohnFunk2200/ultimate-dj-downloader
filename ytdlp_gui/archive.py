@@ -22,7 +22,7 @@ from pathlib import Path
 from .library import AUDIO_EXTS, norm_key, read_cover, read_track, write_cover, write_tags
 
 LOSSLESS = {".flac", ".wav", ".aif", ".aiff"}
-TAG_FIELDS = ("title", "artist", "album", "genre", "year", "track", "comment")
+TAG_FIELDS = ("title", "artist", "album", "albumartist", "genre", "year", "track", "comment")
 _BAD = re.compile(r'[\\/:*?"<>|\x00-\x1F]')
 _FEAT = re.compile(r"\s*[\(\[]?\b(feat\.?|ft\.?|featuring)\s.*$", re.I)
 

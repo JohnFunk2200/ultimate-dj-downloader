@@ -44,7 +44,9 @@ matches</i> or <i>Paste link</i>.</td></tr>
 <tr><td><b>You have it</b></td><td>Already in your music (matched by artist, title and length - 'feat.', '(Official
 Video)', '2008 Remaster' and the like don't count) - skipped.</td></tr>
 </table>
-<p>The tabs above the list show one kind at a time. <i>Download N ready</i> gets the ready ones. After the download
+<p>The tabs above the list show one kind at a time. <i>Download N ready</i> gets the ready ones - from Soulseek it
+downloads the exact files the check found, without searching again (only a file that's gone by then, because its
+owner went offline, is searched for anew). After the download
 every file is checked again - its real quality and length - and anything odd is marked in Downloaded.</p>
 """),
     ("downloaded", "Downloaded", """

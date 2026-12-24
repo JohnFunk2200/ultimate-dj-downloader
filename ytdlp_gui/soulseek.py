@@ -100,6 +100,32 @@ def write_list(tracks, path) -> dict:
     return rows
 
 
+def pick_of(item):
+    """The file the check found ({'user', 'file'}) - downloaded straight away later, without searching again."""
+    user = ((item or {}).get("User") or {}).get("Username") or ""
+    name = ((item or {}).get("File") or {}).get("Filename") or ""
+    return {"user": user, "file": name} if user and name and '"' not in name and '"' not in user else None
+
+
+def write_links(tracks, path) -> dict:
+    """A list file of the exact files the check found (slsk://user/path). Returns {line number: track}."""
+    rows, lines = {}, []
+    for tr in tracks:
+        p = tr.slsk_pick or {}
+        lines.append(f'"slsk://{p.get("user")}/{p.get("file")}"')
+        rows[len(lines)] = tr
+    Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return rows
+
+
+def link_args(list_file, out_dir, port=0) -> list:
+    a = [str(list_file), "--input-type", "list", "--config", str(CONF), "-o", str(out_dir), "--name-format", "{line}",
+         "--no-write-index", "--no-skip-existing", "--progress-json", "--no-progress", "--max-retries", "2"]
+    if port:
+        a += ["--listen-port", str(int(port))]
+    return a
+
+
 HARDER = ["--desperate", "--search-timeout", "15000"]   # 2nd try for songs with no result: looser + longer
 CHECK_ONLY = ["--print", "json"]                         # search, print the matching files, download nothing
 

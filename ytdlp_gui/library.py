@@ -18,7 +18,7 @@ from .paths import DATA_DIR
 
 AUDIO_EXTS = {".mp3", ".m4a", ".mp4", ".aac", ".flac", ".ogg", ".opus", ".wav", ".aif", ".aiff"}
 LOSSY = {".mp3", ".m4a", ".mp4", ".aac", ".ogg", ".opus"}
-FIELDS = ("title", "artist", "album", "genre", "year", "track", "comment")
+FIELDS = ("title", "artist", "album", "albumartist", "genre", "year", "track", "comment")
 INDEX_FILE = DATA_DIR / "library.json"
 SKIP_DIRS = {"node_modules", ".git", "$recycle.bin", "system volume information", "appdata", ".venv", "__pycache__"}
 
@@ -164,7 +164,7 @@ def write_tags(path, values):
         if f.tags is None:
             f.add_tags()
         m = {"title": "\xa9nam", "artist": "\xa9ART", "album": "\xa9alb", "genre": "\xa9gen", "year": "\xa9day",
-             "comment": "\xa9cmt"}
+             "comment": "\xa9cmt", "albumartist": "aART"}
         for k, v in values.items():
             if k == "track":
                 if v.strip().isdigit():
@@ -182,7 +182,9 @@ def write_tags(path, values):
         if getattr(f, "tags", None) is None:
             f.add_tags()
         t = f.tags
-        frames = {"title": TIT2, "artist": TPE1, "album": TALB, "genre": TCON, "year": TDRC, "track": TRCK}
+        from mutagen.id3 import TPE2
+        frames = {"title": TIT2, "artist": TPE1, "album": TALB, "genre": TCON, "year": TDRC, "track": TRCK,
+                  "albumartist": TPE2}
         for k, v in values.items():
             if k == "comment":
                 t.delall("COMM")
@@ -201,7 +203,7 @@ def write_tags(path, values):
     if f.tags is None:
         f.add_tags()
     keys = {"title": "title", "artist": "artist", "album": "album", "genre": "genre", "year": "date",
-            "track": "tracknumber", "comment": "comment"}
+            "track": "tracknumber", "comment": "comment", "albumartist": "albumartist"}
     for k, v in values.items():
         if k in keys:
             if v:

@@ -90,13 +90,24 @@ class Collection:
         for t in self.tracks:
             by_name.setdefault((t.get("album") or "").strip().lower(), []).append(t)
         for name, ts in by_name.items():
+            if name:
+                ts = self._by_album_artist(ts)            # the album artist tag decides first
+                if not ts:
+                    continue
             groups = {}
             for t in ts:
                 groups.setdefault(self.artist_of[t["path"]].lower(), []).append(t)
-            if name and len(groups) >= 3 and max(len(g) for g in groups.values()) * 2 <= len(ts):
-                self.albums.append(Album(ts, VARIOUS, various=True))       # a compilation
-            else:
+            if not name or len(groups) == 1:
                 for g in groups.values():
+                    self.albums.append(Album(g, _common(self.artist_of[t["path"]] for t in g)))
+                continue
+            top, n = Counter(self.artist_of[t["path"]] for t in ts).most_common(1)[0]
+            if len(groups) >= 3 and n * 2 <= len(ts):
+                self.albums.append(Album(ts, VARIOUS, various=True))       # a compilation
+            elif self._one_release(ts):
+                self.albums.append(Album(ts, top))        # one release with guests ('Immortal': MJ + Jackson 5)
+            else:
+                for g in groups.values():                 # the same name, different albums ('Greatest Hits')
                     self.albums.append(Album(g, _common(self.artist_of[t["path"]] for t in g)))
         self.albums.sort(key=lambda a: (sort_key(a.artist), a.unknown, sort_key(a.title)))
         self.album_by_path = {t["path"]: a for a in self.albums for t in a.tracks}
@@ -114,6 +125,42 @@ class Collection:
                                             sort_key(x[0].title)))
             e["count"] = sum(len(ts) for _, ts in e["albums"])
             del e["names"]
+
+    def _by_album_artist(self, ts):
+        """Songs with an album artist tag form that artist's album ('Various Artists' = a compilation). Returns
+        the songs without one."""
+        by_aa, rest = {}, []
+        for t in ts:
+            aa = strip_feat(t.get("albumartist") or "")
+            if aa:
+                by_aa.setdefault(aa.lower(), []).append(t)
+            else:
+                rest.append(t)
+        for low, g in by_aa.items():
+            various = low in ("various artists", "various", "va", "v.a.", "v/a")
+            artist = _common(strip_feat(t.get("albumartist")) for t in g)
+            # songs of the same album without the tag join in when they don't clash (same track number)
+            taken = {track_no(t) for t in g if track_no(t)}
+            same = [t for t in rest if track_no(t) and track_no(t) not in taken and
+                    (self.artist_of[t["path"]].lower() == low or various or Path(t["path"]).parent in
+                     {Path(x["path"]).parent for x in g})]
+            if len(by_aa) == 1 and same:
+                g = g + same
+                rest = [t for t in rest if t not in same]
+            self.albums.append(Album(g, VARIOUS if various else artist, various=various))
+        return rest
+
+    @staticmethod
+    def _one_release(ts):
+        """Songs with the same album name but different artists: one release (a soundtrack, an album with guest
+        acts) when their track numbers don't clash - or, without numbers, when they sit in one folder."""
+        nums = [track_no(t) for t in ts]
+        if all(nums):
+            return len(set(nums)) == len(nums)
+        folders = {Path(t["path"]).parent for t in ts}
+        nz = [x for x in nums if x]
+        years = {str(t.get("year") or "")[:4] for t in ts if t.get("year")}
+        return len(folders) == 1 and len(set(nz)) == len(nz) and len(years) <= 1
 
     def artist_list(self):
         return sorted(self.artists.values(), key=lambda e: sort_key(e["name"]))
